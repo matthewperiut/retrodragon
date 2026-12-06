@@ -82,20 +82,18 @@ public final class SelfTest {
 				yawBefore = client.player.yaw;
 				push(event -> event.motion().type(SDLEvents.SDL_EVENT_MOUSE_MOTION).xrel(120.0F).yrel(0.0F));
 			});
-			case 7 -> at(seconds, 9.3 + WORLD, () -> {
-				expect("mouse motion turns the player", client.player.yaw != yawBefore);
+			case 7 -> when(seconds, 9.3 + WORLD, "mouse motion turns the player", () -> client.player.yaw != yawBefore, () -> {
 				client.player.yaw = 0.0F;
 				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_DOWN).scancode(SDLScancode.SDL_SCANCODE_E).down(true));
 				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_UP).scancode(SDLScancode.SDL_SCANCODE_E).down(false));
 			});
-			case 8 -> at(seconds, 9.6 + WORLD, () -> {
-				expect("E opens the inventory", client.currentScreen instanceof InventoryScreen);
-				expect("mouse is released in a screen", !Mouse.isGrabbed());
+			case 8 -> when(seconds, 9.6 + WORLD, "E opens the inventory and releases the mouse",
+					() -> client.currentScreen instanceof InventoryScreen && !Mouse.isGrabbed(), () -> {
 				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_DOWN).scancode(SDLScancode.SDL_SCANCODE_ESCAPE).down(true));
 				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_UP).scancode(SDLScancode.SDL_SCANCODE_ESCAPE).down(false));
 			});
-			case 9 -> at(seconds, 9.9 + WORLD, () -> {
-				expect("Escape closes it and grabs the mouse again", client.currentScreen == null && Mouse.isGrabbed());
+			case 9 -> when(seconds, 9.9 + WORLD, "Escape closes it and grabs the mouse again",
+					() -> client.currentScreen == null && Mouse.isGrabbed(), () -> {
 				client.player.yaw = 0.0F;
 				client.player.pitch = 20.0F;
 			});
@@ -177,6 +175,25 @@ public final class SelfTest {
 		}, "RetroDragon self-test watchdog");
 		watchdog.setDaemon(true);
 		watchdog.start();
+	}
+
+	/**
+	 * A step that follows an injected event: passes as soon as {@code check} holds, fails if it
+	 * still does not twenty frames and ten seconds on. How long input takes to act depends on the
+	 * frame rate, and a software renderer may manage less than one a second.
+	 */
+	private static void when(double seconds, double from, String what, java.util.function.BooleanSupplier check,
+			Runnable then) {
+		if (seconds < from) {
+			return;
+		}
+		boolean ok = check.getAsBoolean();
+		if (ok || (++framesInStep > 20 && seconds > from + 10.0)) {
+			expect(what, ok);
+			step++;
+			framesInStep = 0;
+			then.run();
+		}
 	}
 
 	private static void expect(String what, boolean ok) {
