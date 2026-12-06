@@ -272,6 +272,7 @@ public final class Gl {
 	public static void present() {
 		Batch.flush();
 		Gpu.I.present();
+		com.periut.retrodragon.terrain.Terrain.endFrame();
 	}
 
 	private static void set(long mask, long value) {

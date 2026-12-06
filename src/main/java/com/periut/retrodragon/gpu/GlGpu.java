@@ -459,6 +459,10 @@ public final class GlGpu extends Gpu {
 		glBindBuffer(GL_COPY_READ_BUFFER, (int) from);
 		glBindBuffer(GL_COPY_WRITE_BUFFER, (int) to);
 		glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bytes);
+		// write() maps unsynchronized, so a write into the copied range made before the GPU runs this
+		// copy would be overwritten by it, leaving stale vertices in the arena until re-meshed.
+		// ponytail: glFinish stalls, but the arena only grows by doubling; use a fence if it shows up.
+		glFinish();
 	}
 
 	@Override
