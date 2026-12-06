@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Gives the Performance option a meaning that does not depend on the driver: Max FPS is uncapped,
  * Balanced and Power saver wait for the display (and Power saver keeps beta's own 40 fps sleep).
+ * Only a default: a mod that sets vsync itself, such as an FPS limit slider, is left in charge.
  */
 @Mixin(GameRenderer.class)
 public class GameRendererMixin {
@@ -21,7 +22,7 @@ public class GameRendererMixin {
 
 	@Inject(method = "onFrameUpdate(F)V", at = @At("HEAD"))
 	private void retrodragon$vsync(float tickDelta, CallbackInfo ci) {
-		Window.vsync(client.options.fpsLimit != 0);
+		Window.defaultVsync(client.options.fpsLimit != 0);
 	}
 
 	@Inject(method = "onFrameUpdate(F)V", at = @At("TAIL"))

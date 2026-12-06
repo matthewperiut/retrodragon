@@ -208,7 +208,10 @@ final class Batch {
 		if (length < 1.0e-6F || p[0] == 0.0F || p[5] == 0.0F) {
 			return;
 		}
-		float ox = -dy / length * Gl.lineWidth / (width * p[0]), oy = dx / length * Gl.lineWidth / (height * p[5]);
+		// glLineWidth is in the pixels beta was written for, which on a retina drawable are points: two
+		// pixels at 1x is four at 2x, or the block outline comes out half as thick as it should.
+		float lineWidth = Gl.lineWidth * com.periut.retrodragon.window.Window.pixelsPerPoint();
+		float ox = -dy / length * lineWidth / (width * p[0]), oy = dx / length * lineWidth / (height * p[5]);
 		if (bytes + 12 * Gpu.VERTEX > CAPACITY) {
 			flush();
 		}

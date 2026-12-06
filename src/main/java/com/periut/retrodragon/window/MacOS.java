@@ -127,6 +127,51 @@ public final class MacOS {
 		return !unavailable;
 	}
 
+	private static long romanLocales;
+
+	/**
+	 * Keeps the text field on a Roman input source while SDL's text input is on. Thread 0, straight
+	 * after {@code SDL_StartTextInput}.
+	 *
+	 * <p>With a Japanese or Korean input method selected, letters do not arrive as text at all: the
+	 * IME takes them into a composition, SDL reports {@code SDL_EVENT_TEXT_EDITING}, and only
+	 * punctuation, which the IME commits straight away, comes through as {@code SDL_EVENT_TEXT_INPUT}.
+	 * So chat took "/" and "?" and dropped every letter. LWJGL 2 never involved the IME, and beta's
+	 * font has no kana or Hangul to draw anyway, so the right behaviour is LWJGL 2's: Latin letters.
+	 *
+	 * <p>{@code NSTextInputContext.allowedInputSourceLocales} is the AppKit way to say so. It applies
+	 * only while SDL's field editor is the active input context: macOS switches to a Roman source
+	 * for the game window and gives the player their own back when they leave it.
+	 */
+	static void romanTextInput(long sdlWindow) {
+		if (!MACOS) {
+			return;
+		}
+		try {
+			long msgSend = org.lwjgl.system.macosx.ObjCRuntime.getLibrary().getFunctionAddress("objc_msgSend");
+			if (romanLocales == 0L) {
+				long identifier = org.lwjgl.system.MemoryUtil.memGetAddress(org.lwjgl.system.macosx.MacOSXLibrary
+					.getWithIdentifier("com.apple.AppKit").getFunctionAddress("NSAllRomanInputSourcesLocaleIdentifier"));
+				long array = JNI.invokePPPP(org.lwjgl.system.macosx.ObjCRuntime.objc_getClass("NSArray"),
+					sel("arrayWithObject:"), identifier, msgSend);
+				romanLocales = JNI.invokePPP(array, sel("retain"), msgSend);   // kept for the life of the process
+			}
+			long nsWindow = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(
+				org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow), org.lwjgl.sdl.SDLVideo.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, 0L);
+			long responder = nsWindow == 0L ? 0L : JNI.invokePPP(nsWindow, sel("firstResponder"), msgSend);
+			long context = responder == 0L ? 0L : JNI.invokePPP(responder, sel("inputContext"), msgSend);
+			if (context != 0L) {
+				JNI.invokePPPV(context, sel("setAllowedInputSourceLocales:"), romanLocales, msgSend);
+			}
+		} catch (Throwable ignored) {
+			// an IME composing letters is the worst that happens, and that is where we started
+		}
+	}
+
+	private static long sel(String name) {
+		return org.lwjgl.system.macosx.ObjCRuntime.sel_getUid(name);
+	}
+
 	/** Lets the title bar follow the system's light or dark setting rather than the JVM's default. */
 	static void followSystemAppearance() {
 		try {

@@ -68,7 +68,7 @@ public final class Display {
 	}
 
 	public static void setVSyncEnabled(boolean enabled) {
-		Window.vsync(enabled);
+		Window.requestVsync(enabled);
 	}
 
 	public static int getWidth() {

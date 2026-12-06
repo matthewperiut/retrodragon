@@ -129,15 +129,20 @@ public final class Window {
 
 	/** On the window thread. Returns an error message, or null. */
 	private static String open(int w, int h, String title, boolean metal, boolean[] legacy) {
-		SDLInit.SDL_SetAppMetadata("Minecraft Beta 1.7.3", "b1.7.3", "net.minecraft.beta");
+		// Before SDL_Init: the video backend reads the app id when it comes up. It is the Wayland app id
+		// and the X11 WM_CLASS, and what LinuxDesktop's desktop entry matches on.
+		org.lwjgl.sdl.SDLHints.SDL_SetHint(org.lwjgl.sdl.SDLHints.SDL_HINT_APP_ID, LinuxDesktop.APP_ID);
+		SDLInit.SDL_SetAppMetadata("Minecraft Beta 1.7.3", "b1.7.3", LinuxDesktop.APP_ID);
 		if (!SDLInit.SDL_Init(SDLInit.SDL_INIT_VIDEO)) {
 			return "SDL could not start: " + SDLError.SDL_GetError();
 		}
+		LinuxDesktop.install(title);
 		if (MACOS) {
 			MacOS.followSystemAppearance();
 		}
 		long flags = SDLVideo.SDL_WINDOW_RESIZABLE | SDLVideo.SDL_WINDOW_HIGH_PIXEL_DENSITY
-			| (metal ? SDLVideo.SDL_WINDOW_METAL : SDLVideo.SDL_WINDOW_OPENGL);
+			| (metal ? SDLVideo.SDL_WINDOW_METAL : SDLVideo.SDL_WINDOW_OPENGL)
+			| (WindowsTheme.applies() ? SDLVideo.SDL_WINDOW_HIDDEN : 0L);   // themed before it is first composited
 		if (metal) {
 			window = SDLVideo.SDL_CreateWindow(title, w, h, flags);
 			metalView = window == 0L ? 0L : SDLMetal.SDL_Metal_CreateView(window);
@@ -171,6 +176,10 @@ public final class Window {
 					+ "\n\n" + SDLError.SDL_GetError();
 			}
 			SDLVideo.SDL_GL_MakeCurrent(window, 0L);   // the game thread takes it from here
+		}
+		if (WindowsTheme.applies()) {
+			WindowsTheme.init(window);
+			SDLVideo.SDL_ShowWindow(window);
 		}
 		refreshSize();
 		return null;
@@ -217,6 +226,11 @@ public final class Window {
 				}
 			}
 		}
+	}
+
+	/** Pixels per window point: 2 on a retina display with the high density drawable, else 1. */
+	public static float pixelsPerPoint() {
+		return pixelsPerPoint;
 	}
 
 	public static int width() {
@@ -321,7 +335,28 @@ public final class Window {
 
 	// ================= frame =================
 
-	public static void vsync(boolean on) {
+	/** True once a mod has called {@code Display.setVSyncEnabled}; from then on its choice stands. */
+	private static volatile boolean vsyncChosen;
+
+	/**
+	 * A mod's explicit choice, through {@code Display.setVSyncEnabled}. It outranks the Performance
+	 * option's default for the rest of the session: an FPS limit slider (RetroTweaks') sets vsync off
+	 * once and paces with {@code Display.sync}, and re-imposing vsync every frame pinned it to the
+	 * display's refresh rate whatever the slider said.
+	 */
+	public static void requestVsync(boolean on) {
+		vsyncChosen = true;
+		vsync(on);
+	}
+
+	/** The Performance option's default; ignored once a mod has chosen. */
+	public static void defaultVsync(boolean on) {
+		if (!vsyncChosen) {
+			vsync(on);
+		}
+	}
+
+	private static void vsync(boolean on) {
 		if (on != vsync) {
 			vsync = on;
 			if (Gpu.I != null) {
@@ -381,6 +416,9 @@ public final class Window {
 			case SDLEvents.SDL_EVENT_WINDOW_RESIZED, SDLEvents.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
 				SDLEvents.SDL_EVENT_WINDOW_METAL_VIEW_RESIZED, SDLEvents.SDL_EVENT_WINDOW_DISPLAY_CHANGED,
 				SDLEvents.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED -> refreshSize();
+			case SDLEvents.SDL_EVENT_SYSTEM_THEME_CHANGED -> WindowsTheme.themeChanged();
+			case SDLEvents.SDL_EVENT_WINDOW_ENTER_FULLSCREEN -> WindowsTheme.fullscreen(true);
+			case SDLEvents.SDL_EVENT_WINDOW_LEAVE_FULLSCREEN -> WindowsTheme.fullscreen(false);
 			case SDLEvents.SDL_EVENT_KEY_DOWN, SDLEvents.SDL_EVENT_KEY_UP -> {
 				boolean down = event.type() == SDLEvents.SDL_EVENT_KEY_DOWN;
 				int key = Keycodes.toLwjgl(event.key().scancode());
@@ -570,6 +608,7 @@ public final class Window {
 		MainThread.run(() -> {
 			if (on) {
 				SDLKeyboard.SDL_StartTextInput(window);
+				MacOS.romanTextInput(window);   // or a Japanese/Korean IME swallows every letter
 			} else {
 				SDLKeyboard.SDL_StopTextInput(window);
 			}
