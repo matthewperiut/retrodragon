@@ -14,8 +14,13 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.MathHelper;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.Display;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.sdl.SDLEvents;
+import org.lwjgl.sdl.SDLScancode;
+import org.lwjgl.sdl.SDL_Event;
+import org.lwjgl.system.MemoryStack;
 
 /**
  * {@code -Dretrodragon.test=true}: an unattended run. Opens a fixed-seed world from the title
@@ -39,7 +44,9 @@ public final class SelfTest {
 		long now = System.nanoTime();
 		if (started == 0L) {
 			started = lastReport = now;
+			watch(Thread.currentThread());
 		}
+		lastFrame = now;
 		frames++;
 		if (now - lastReport >= 1_000_000_000L) {
 			RetroDragon.LOGGER.info("self-test: {} fps{}", frames, client.world == null ? "" : ", " + client.debugText);
@@ -69,12 +76,35 @@ public final class SelfTest {
 				client.player.yaw = 0.0F;
 				client.player.pitch = 20.0F;
 			});
-			case 6 -> at(seconds, 10.0 + WORLD, () -> build(client));
+			case 6 -> at(seconds, 9.0 + WORLD, () -> {
+				// Input, as the window system would deliver it: a mouse move while grabbed, then E.
+				expect("mouse is grabbed in game", Mouse.isGrabbed());
+				yawBefore = client.player.yaw;
+				push(event -> event.motion().type(SDLEvents.SDL_EVENT_MOUSE_MOTION).xrel(120.0F).yrel(0.0F));
+			});
+			case 7 -> at(seconds, 9.3 + WORLD, () -> {
+				expect("mouse motion turns the player", client.player.yaw != yawBefore);
+				client.player.yaw = 0.0F;
+				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_DOWN).scancode(SDLScancode.SDL_SCANCODE_E).down(true));
+				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_UP).scancode(SDLScancode.SDL_SCANCODE_E).down(false));
+			});
+			case 8 -> at(seconds, 9.6 + WORLD, () -> {
+				expect("E opens the inventory", client.currentScreen instanceof InventoryScreen);
+				expect("mouse is released in a screen", !Mouse.isGrabbed());
+				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_DOWN).scancode(SDLScancode.SDL_SCANCODE_ESCAPE).down(true));
+				push(event -> event.key().type(SDLEvents.SDL_EVENT_KEY_UP).scancode(SDLScancode.SDL_SCANCODE_ESCAPE).down(false));
+			});
+			case 9 -> at(seconds, 9.9 + WORLD, () -> {
+				expect("Escape closes it and grabs the mouse again", client.currentScreen == null && Mouse.isGrabbed());
+				client.player.yaw = 0.0F;
+				client.player.pitch = 20.0F;
+			});
+			case 10 -> at(seconds, 10.0 + WORLD, () -> build(client));
 			// The very next frame: blocks placed beside the player must already be on screen.
-			case 7 -> at(seconds, 0.0, () -> capture(client, "blocks"));
-			case 8 -> at(seconds, 11.0 + WORLD, () -> client.setScreen(new InventoryScreen(client.player)));
-			case 9 -> at(seconds, 12.0 + WORLD, () -> capture(client, "inventory"));
-			case 10 -> at(seconds, 12.5 + WORLD, () -> {
+			case 11 -> at(seconds, 0.0, () -> capture(client, "blocks"));
+			case 12 -> at(seconds, 11.0 + WORLD, () -> client.setScreen(new InventoryScreen(client.player)));
+			case 13 -> at(seconds, 12.0 + WORLD, () -> capture(client, "inventory"));
+			case 14 -> at(seconds, 12.5 + WORLD, () -> {
 				client.setScreen(null);
 				// glCopyTexSubImage2D, as panorama mods use it: the frame so far, drawn back small.
 				int texture = GL11.glGenTextures();
@@ -95,22 +125,64 @@ public final class SelfTest {
 				capture(client, "copytex");
 				Display.setDisplayMode(new org.lwjgl.opengl.DisplayMode(1280, 720));
 			});
-			case 11 -> at(seconds, 14.0 + WORLD, () -> {
+			case 15 -> at(seconds, 14.0 + WORLD, () -> {
 				RetroDragon.LOGGER.info("self-test: resized to {}x{}", Display.getWidth(), Display.getHeight());
 				capture(client, "resized");
 				client.toggleFullscreen();
 			});
-			case 12 -> at(seconds, 15.5 + WORLD, () -> {
+			case 16 -> at(seconds, 15.5 + WORLD, () -> {
 				RetroDragon.LOGGER.info("self-test: fullscreen is {}x{}", Display.getWidth(), Display.getHeight());
 				capture(client, "fullscreen");
 				client.toggleFullscreen();
 			});
-			case 13 -> at(seconds, 17.0 + WORLD, () -> {
+			case 17 -> at(seconds, 17.0 + WORLD, () -> {
 				RetroDragon.LOGGER.info("self-test: windowed again at {}x{}", Display.getWidth(), Display.getHeight());
 				client.scheduleStop();
 			});
 			default -> {
 			}
+		}
+	}
+
+	private static float yawBefore;
+	private static volatile long lastFrame;
+
+	/** Says where every thread is if the game stops producing frames, which a log otherwise cannot show. */
+	private static void watch(Thread game) {
+		Thread watchdog = new Thread(() -> {
+			while (true) {
+				try {
+					Thread.sleep(5000);
+				} catch (InterruptedException e) {
+					return;
+				}
+				if (System.nanoTime() - lastFrame > 8_000_000_000L) {
+					StringBuilder dump = new StringBuilder("self-test: no frame for 8 seconds\n");
+					Thread.getAllStackTraces().forEach((thread, stack) -> {
+						if (thread == game || thread.getName().startsWith("RetroDragon") || thread.getName().equals("main")) {
+							dump.append("  ").append(thread.getName()).append(" (").append(thread.getState()).append(")\n");
+							for (StackTraceElement element : stack) {
+								dump.append("    ").append(element).append('\n');
+							}
+						}
+					});
+					RetroDragon.LOGGER.error(dump.toString());
+				}
+			}
+		}, "RetroDragon self-test watchdog");
+		watchdog.setDaemon(true);
+		watchdog.start();
+	}
+
+	private static void expect(String what, boolean ok) {
+		RetroDragon.LOGGER.info("self-test: {} -- {}", ok ? "PASS" : "FAIL", what);
+	}
+
+	private static void push(java.util.function.Consumer<SDL_Event> fill) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			SDL_Event event = SDL_Event.calloc(stack);
+			fill.accept(event);
+			SDLEvents.SDL_PushEvent(event);
 		}
 	}
 

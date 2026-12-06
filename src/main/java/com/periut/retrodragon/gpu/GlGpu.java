@@ -334,7 +334,7 @@ public final class GlGpu extends Gpu {
 		starts.clear().limit(draws);
 		if (most > quadCapacity) {
 			quadCapacity = Math.max(most, 16384);
-			glBufferData(GL_ELEMENT_ARRAY_BUFFER, MetalGpu.quadIndexPattern(quadCapacity), GL_STATIC_DRAW);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, quadIndexPattern(quadCapacity), GL_STATIC_DRAW);
 		}
 		glBindBuffer(GL_TEXTURE_BUFFER, offsetBuffer);
 		glBufferData(GL_TEXTURE_BUFFER, offsets, GL_STREAM_DRAW);

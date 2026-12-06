@@ -537,21 +537,6 @@ public final class MetalGpu extends Gpu {
 		}
 	}
 
-	/** 0 1 2, 0 2 3 for every quad. */
-	static int[] quadIndexPattern(int quads) {
-		int[] indices = new int[quads * 6];
-		for (int q = 0; q < quads; q++) {
-			int i = q * 6, v = q * 4;
-			indices[i] = v;
-			indices[i + 1] = v + 1;
-			indices[i + 2] = v + 2;
-			indices[i + 3] = v;
-			indices[i + 4] = v + 2;
-			indices[i + 5] = v + 3;
-		}
-		return indices;
-	}
-
 	// ---- readback ----
 
 	@Override
@@ -604,11 +589,39 @@ public final class MetalGpu extends Gpu {
 		send(staging, "release");
 	}
 
+	/**
+	 * Stays on the GPU. GL's framebuffer rows run bottom-up and a blit cannot flip, so the
+	 * rectangle is copied a row at a time; that is a few hundred cheap commands and no readback.
+	 */
 	@Override
 	public void copyToTexture(long tex, int dx, int dy, int x, int y, int w, int h) {
-		ByteBuffer pixels = ByteBuffer.allocateDirect(w * h * 4);
-		readPixels(x, y, w, h, pixels);
-		texUpload(tex, dx, dy, w, h, pixels);
+		frame();
+		if (drawable == 0L || x < 0 || y < 0 || x + w > width || y + h > height) {
+			return;
+		}
+		if (clearColor || clearDepth) {
+			pass();
+		}
+		endPass();
+		long blit = send(commands, "blitCommandEncoder"), source = send(drawable, "texture");
+		long copy = sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
+			+ "toTexture:destinationSlice:destinationLevel:destinationOrigin:");
+		try (Arena local = Arena.ofConfined()) {
+			MemorySegment from = local.allocate(ObjC.LONG3), size = local.allocate(ObjC.LONG3), to = local.allocate(ObjC.LONG3);
+			from.setAtIndex(JAVA_LONG, 0, x);
+			to.setAtIndex(JAVA_LONG, 0, dx);
+			size.setAtIndex(JAVA_LONG, 0, w);
+			size.setAtIndex(JAVA_LONG, 1, 1);
+			size.setAtIndex(JAVA_LONG, 2, 1);
+			for (int row = 0; row < h; row++) {
+				from.setAtIndex(JAVA_LONG, 1, height - 1 - (y + row));
+				to.setAtIndex(JAVA_LONG, 1, dy + row);
+				BLIT.invokeExact(blit, copy, source, 0L, 0L, from, size, tex, 0L, 0L, to);
+			}
+		} catch (Throwable t) {
+			throw new IllegalStateException(t);
+		}
+		send(blit, "endEncoding");
 	}
 
 	// ---- buffers ----

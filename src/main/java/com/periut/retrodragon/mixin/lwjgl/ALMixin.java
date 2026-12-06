@@ -54,7 +54,7 @@ public abstract class ALMixin {
 		try {
 			if (openDevice) {
 				_devicePtr = ALC10.alcOpenDevice(deviceArguments);
-				if (_devicePtr == -1L) {
+				if (_devicePtr == 0L) {   // no audio device: fail cleanly so the game goes to silent mode
 					throw new LWJGLException("Could not open ALC device");
 				}
 
@@ -99,13 +99,13 @@ public abstract class ALMixin {
 	@Unique
 	@Public
 	private static void exit() {
-		if (_contextPtr != -1L) {
+		if (_contextPtr != -1L && _contextPtr != 0L) {
 			ALC10.alcMakeContextCurrent(0L);
 			ALC10.alcDestroyContext(_contextPtr);
 			_contextPtr = -1L;
 		}
 
-		if (_devicePtr != -1L) {
+		if (_devicePtr != -1L && _devicePtr != 0L) {
 			ALC10.alcCloseDevice(_devicePtr);
 			_devicePtr = -1L;
 		}

@@ -94,4 +94,19 @@ public abstract class Gpu {
 		long state, long tex, int sampler, float[] uniforms);
 
 	public abstract void destroy();
+
+	/** 0 1 2, 0 2 3 for every quad. */
+	static int[] quadIndexPattern(int quads) {
+		int[] indices = new int[quads * 6];
+		for (int q = 0; q < quads; q++) {
+			int i = q * 6, v = q * 4;
+			indices[i] = v;
+			indices[i + 1] = v + 1;
+			indices[i + 2] = v + 2;
+			indices[i + 3] = v;
+			indices[i + 4] = v + 2;
+			indices[i + 5] = v + 3;
+		}
+		return indices;
+	}
 }
