@@ -1,0 +1,80 @@
+# Runs the game itself on every platform and checks that it gets through the in-game self-test
+# (-Dretrodragon.test=true): title screen, a world, day and night, placed blocks, input, a resize.
+#
+# The hosted runners have no GPU, so OpenGL is Mesa's software renderer -- llvmpipe from the distro
+# on Linux, and from mesa-dist-win on Windows, dropped next to java.exe. macOS runs Metal and its
+# own OpenGL 4.1. This is not a performance test; it is what catches "works on the author's Mac".
+name: Self-test
+
+on: [ push, workflow_dispatch ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: ${{ matrix.os }} ${{ matrix.backend }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, backend: opengl }
+          - { os: ubuntu-latest, backend: legacy }
+          - { os: windows-latest, backend: opengl }
+          - { os: windows-latest, backend: legacy }
+          - { os: macos-latest, backend: metal }
+          - { os: macos-latest, backend: opengl }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Linux display and software OpenGL
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon0
+
+      - name: Windows software OpenGL (Mesa)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+          7z x -omesa mesa.7z > /dev/null
+          cp mesa/x64/*.dll "$JAVA_HOME/bin/"
+          echo "GALLIUM_DRIVER=llvmpipe" >> "$GITHUB_ENV"
+
+      - name: Run
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          run="./gradlew runClient -Dretrodragon.test=true -Dretrodragon.backend=${{ matrix.backend }}"
+          if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a -s '-screen 0 1280x800x24' $run"; fi
+          # The verdict is read from the log below, not from the exit code: a machine with no audio
+          # device can die inside OpenAL after the game has already shut down cleanly.
+          eval "$run" > run.log 2>&1 || true
+          grep -E "graphics:|self-test: (PASS|FAIL|resized|fullscreen|windowed|no frame)|UnsatisfiedLink|not supported by RetroDragon" run.log || true
+
+      - name: Verdict
+        shell: bash
+        run: |
+          grep -q "self-test: windowed again" run.log || { echo "the self-test did not finish"; tail -60 run.log; exit 1; }
+          test "$(grep -c 'self-test: PASS' run.log)" = 5 || { echo "an input check failed"; exit 1; }
+          ! grep -q "self-test: FAIL\|no frame for" run.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-${{ matrix.os }}-${{ matrix.backend }}
+          path: |
+            run.log
+            run/retrodragon-test/
