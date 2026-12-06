@@ -103,15 +103,18 @@ public final class Window {
 			width, height);
 	}
 
-	private static final String NEEDS_GL33 = "RetroDragon needs OpenGL 3.3 or newer, and this graphics driver did not"
-		+ " provide it. Updating the graphics driver usually fixes this. Failing that, put backend=legacy in"
+	private static final String NEEDS_GL33 = "RetroDragon could not get an OpenGL 3.3 context from this graphics"
+		+ " driver. Updating the driver usually fixes this. Failing that, put backend=legacy in"
 		+ " config/retrodragon.properties to run on the game's original renderer.";
 
 	private static void fail(String error) {
+		RetroDragon.LOGGER.error(error);
 		if (!SelfTest.ENABLED) {   // nobody is there to dismiss it
 			SDLMessageBox.SDL_ShowSimpleMessageBox(SDLMessageBox.SDL_MESSAGEBOX_ERROR, "RetroDragon", error, 0L);
 		}
-		throw new IllegalStateException(error);
+		// Not an exception: beta would catch it, find it has no window to show a crash screen in,
+		// and leave the process running with nothing on screen.
+		System.exit(1);
 	}
 
 	/** The current context's version as major * 10 + minor, asked of the driver directly. */
@@ -164,7 +167,8 @@ public final class Window {
 				glContext = window == 0L ? 0L : SDLVideo.SDL_GL_CreateContext(window);
 			}
 			if (glContext == 0L) {
-				return NEEDS_GL33 + "\n\n" + SDLError.SDL_GetError();
+				return (legacy[0] ? "RetroDragon could not create an OpenGL context." : NEEDS_GL33)
+					+ "\n\n" + SDLError.SDL_GetError();
 			}
 			SDLVideo.SDL_GL_MakeCurrent(window, 0L);   // the game thread takes it from here
 		}

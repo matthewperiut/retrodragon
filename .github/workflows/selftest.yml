@@ -54,6 +54,8 @@ jobs:
           curl -sL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
           7z x -omesa mesa.7z > /dev/null
           dll="$(cygpath -w "$PWD/mesa/x64/opengl32.dll")"
+          # Mesa's opengl32.dll loads its neighbours by name, so their directory goes on the path.
+          cygpath -w "$PWD/mesa/x64" >> "$GITHUB_PATH"
           # SDL creates the context and LWJGL looks the functions up; both have to be told.
           echo "SDL_OPENGL_LIBRARY=$dll" >> "$GITHUB_ENV"
           echo "JAVA_TOOL_OPTIONS=-Dorg.lwjgl.opengl.libname=$dll" >> "$GITHUB_ENV"
