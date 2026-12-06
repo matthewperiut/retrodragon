@@ -68,14 +68,20 @@ public final class Window {
 		boolean[] legacy = { backend.equals("legacy") };
 		String error = MainThread.get(() -> open(w, h, title, metal, legacy));
 		if (error != null) {
-			SDLMessageBox.SDL_ShowSimpleMessageBox(SDLMessageBox.SDL_MESSAGEBOX_ERROR, "RetroDragon", error, 0L);
-			throw new IllegalStateException(error);
+			fail(error);
 		}
 		if (metal) {
 			Gpu.I = new MetalGpu(SDLMetal.SDL_Metal_GetLayer(metalView));
 		} else {
 			SDLVideo.SDL_GL_MakeCurrent(window, glContext);
-			GL.createCapabilities();
+			// Asking for 3.3 core is not the same as getting it: where the driver cannot create versioned
+			// contexts at all, Windows hands back whatever old one it has and reports success.
+			if (!GL.createCapabilities().OpenGL33 && !legacy[0]) {
+				if (RetroDragon.glRewritten) {
+					fail(NEEDS_GL33);
+				}
+				legacy[0] = true;
+			}
 			Gpu.I = legacy[0] ? null : new GlGpu(() -> SDLVideo.SDL_GL_SwapWindow(window), SDLVideo::SDL_GL_SetSwapInterval);
 			SDLVideo.SDL_GL_SetSwapInterval(0);
 		}
@@ -88,6 +94,15 @@ public final class Window {
 		RetroDragon.LOGGER.info("graphics: {}, {}x{} px", Gpu.I != null ? Gpu.I.name()
 			: "legacy OpenGL passthrough (" + org.lwjgl.opengl.GL11C.glGetString(org.lwjgl.opengl.GL11C.GL_VERSION) + ")",
 			width, height);
+	}
+
+	private static final String NEEDS_GL33 = "RetroDragon needs OpenGL 3.3 or newer, and this graphics driver did not"
+		+ " provide it. Updating the graphics driver usually fixes this. Failing that, put backend=legacy in"
+		+ " config/retrodragon.properties to run on the game's original renderer.";
+
+	private static void fail(String error) {
+		SDLMessageBox.SDL_ShowSimpleMessageBox(SDLMessageBox.SDL_MESSAGEBOX_ERROR, "RetroDragon", error, 0L);
+		throw new IllegalStateException(error);
 	}
 
 	/** On the window thread. Returns an error message, or null. */
@@ -130,9 +145,7 @@ public final class Window {
 				glContext = window == 0L ? 0L : SDLVideo.SDL_GL_CreateContext(window);
 			}
 			if (glContext == 0L) {
-				return "RetroDragon needs OpenGL 3.3 or newer, and this graphics driver did not provide it.\n\n"
-					+ SDLError.SDL_GetError() + "\n\nUpdating the graphics driver usually fixes this. Failing that, add"
-					+ " retrodragon.backend:legacy to options.txt to run on the game's original renderer.";
+				return NEEDS_GL33 + "\n\n" + SDLError.SDL_GetError();
 			}
 			SDLVideo.SDL_GL_MakeCurrent(window, 0L);   // the game thread takes it from here
 		}

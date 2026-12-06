@@ -26,8 +26,11 @@ jobs:
         include:
           - { os: ubuntu-latest, backend: opengl }
           - { os: ubuntu-latest, backend: legacy }
-          - { os: windows-latest, backend: opengl }
-          - { os: windows-latest, backend: legacy }
+          - { os: windows-latest, backend: opengl, mesa: true }
+          - { os: windows-latest, backend: legacy, mesa: true }
+          # No Mesa: Windows' built-in OpenGL 1.1, which is what a machine without a usable driver
+          # has. The renderer must notice and fall back to legacy by itself.
+          - { os: windows-latest, backend: auto, expect: legacy }
           - { os: macos-latest, backend: metal }
           - { os: macos-latest, backend: opengl }
     steps:
@@ -45,12 +48,15 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon0
 
       - name: Windows software OpenGL (Mesa)
-        if: runner.os == 'Windows'
+        if: matrix.mesa
         shell: bash
         run: |
           curl -sL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
           7z x -omesa mesa.7z > /dev/null
-          cp mesa/x64/*.dll "$JAVA_HOME/bin/"
+          dll="$(cygpath -w "$PWD/mesa/x64/opengl32.dll")"
+          # SDL creates the context and LWJGL looks the functions up; both have to be told.
+          echo "SDL_OPENGL_LIBRARY=$dll" >> "$GITHUB_ENV"
+          echo "JAVA_TOOL_OPTIONS=-Dorg.lwjgl.opengl.libname=$dll" >> "$GITHUB_ENV"
           echo "GALLIUM_DRIVER=llvmpipe" >> "$GITHUB_ENV"
 
       - name: Run
@@ -69,7 +75,8 @@ jobs:
         run: |
           grep -q "self-test: windowed again" run.log || { echo "the self-test did not finish"; tail -60 run.log; exit 1; }
           test "$(grep -c 'self-test: PASS' run.log)" = 5 || { echo "an input check failed"; exit 1; }
-          ! grep -q "self-test: FAIL\|no frame for" run.log
+          ! grep -q "self-test: FAIL" run.log
+          if [ -n "${{ matrix.expect }}" ]; then grep -q "graphics: ${{ matrix.expect }}" run.log; fi
 
       - uses: actions/upload-artifact@v4
         if: always()

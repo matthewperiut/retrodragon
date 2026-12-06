@@ -34,7 +34,7 @@ public final class SelfTest {
 	public static final boolean ENABLED = Boolean.getBoolean("retrodragon.test");
 	private static final double WORLD = Double.parseDouble(System.getProperty("retrodragon.test.seconds", "12"));
 	private static long started, lastReport;
-	private static int frames, step;
+	private static int frames, step, framesInStep;
 
 	private SelfTest() {
 	}
@@ -101,7 +101,10 @@ public final class SelfTest {
 			});
 			case 10 -> at(seconds, 10.0 + WORLD, () -> build(client));
 			// The very next frame: blocks placed beside the player must already be on screen.
-			case 11 -> at(seconds, 0.0, () -> capture(client, "blocks"));
+			case 11 -> {
+				step++;
+				capture(client, "blocks");
+			}
 			case 12 -> at(seconds, 11.0 + WORLD, () -> client.setScreen(new InventoryScreen(client.player)));
 			case 13 -> at(seconds, 12.0 + WORLD, () -> capture(client, "inventory"));
 			case 14 -> at(seconds, 12.5 + WORLD, () -> {
@@ -186,9 +189,15 @@ public final class SelfTest {
 		}
 	}
 
+	/**
+	 * Runs {@code action} once {@code when} has come, and never sooner than three frames after the
+	 * step before it: an injected event needs a frame to be read and a tick to be acted on, and a
+	 * software renderer may only manage one frame a second.
+	 */
 	private static void at(double seconds, double when, Runnable action) {
-		if (seconds >= when) {
+		if (seconds >= when && ++framesInStep > 3) {
 			step++;
+			framesInStep = 0;
 			action.run();
 		}
 	}
