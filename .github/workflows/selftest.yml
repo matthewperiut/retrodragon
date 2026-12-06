@@ -19,7 +19,7 @@ jobs:
   selftest:
     name: ${{ matrix.os }} ${{ matrix.backend }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -63,12 +63,13 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          run="./gradlew runClient -Dretrodragon.test=true -Dretrodragon.backend=${{ matrix.backend }}"
+          export RETRODRAGON_TEST=true RETRODRAGON_BACKEND=${{ matrix.backend }}
+          run="./gradlew runClient"
           if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a -s '-screen 0 1280x800x24' $run"; fi
           # The verdict is read from the log below, not from the exit code: a machine with no audio
           # device can die inside OpenAL after the game has already shut down cleanly.
           eval "$run" > run.log 2>&1 || true
-          grep -E "graphics:|self-test: (PASS|FAIL|resized|fullscreen|windowed|no frame)|UnsatisfiedLink|not supported by RetroDragon" run.log || true
+          grep -E "graphics:|self-test: (PASS|FAIL|resized|fullscreen|windowed|no frame)|UnsatisfiedLink|not supported by RetroDragon|needs OpenGL" run.log || true
 
       - name: Verdict
         shell: bash

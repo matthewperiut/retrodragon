@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 
 import com.periut.retrodragon.RetroDragon;
+import com.periut.retrodragon.SelfTest;
 import com.periut.retrodragon.gpu.GlGpu;
 import com.periut.retrodragon.gpu.Gpu;
 import com.periut.retrodragon.gpu.MetalGpu;
@@ -22,7 +23,9 @@ import org.lwjgl.sdl.SDLSurface;
 import org.lwjgl.sdl.SDLVideo;
 import org.lwjgl.sdl.SDL_Event;
 import org.lwjgl.sdl.SDL_Surface;
+import org.lwjgl.system.JNI;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 
 /**
  * The game's one window, on SDL3, and everything that arrives through it.
@@ -75,13 +78,17 @@ public final class Window {
 		} else {
 			SDLVideo.SDL_GL_MakeCurrent(window, glContext);
 			// Asking for 3.3 core is not the same as getting it: where the driver cannot create versioned
-			// contexts at all, Windows hands back whatever old one it has and reports success.
-			if (!GL.createCapabilities().OpenGL33 && !legacy[0]) {
+			// contexts at all, Windows hands back whatever old one it has and reports success. This has
+			// to be settled before LWJGL is initialised, because that loads the GL classes and so
+			// commits them to the renderer or to the driver for good.
+			if (!legacy[0] && contextVersion() < 33) {
 				if (RetroDragon.glRewritten) {
 					fail(NEEDS_GL33);
 				}
 				legacy[0] = true;
 			}
+			RetroDragon.legacy = legacy[0];
+			GL.createCapabilities();
 			Gpu.I = legacy[0] ? null : new GlGpu(() -> SDLVideo.SDL_GL_SwapWindow(window), SDLVideo::SDL_GL_SetSwapInterval);
 			SDLVideo.SDL_GL_SetSwapInterval(0);
 		}
@@ -101,8 +108,20 @@ public final class Window {
 		+ " config/retrodragon.properties to run on the game's original renderer.";
 
 	private static void fail(String error) {
-		SDLMessageBox.SDL_ShowSimpleMessageBox(SDLMessageBox.SDL_MESSAGEBOX_ERROR, "RetroDragon", error, 0L);
+		if (!SelfTest.ENABLED) {   // nobody is there to dismiss it
+			SDLMessageBox.SDL_ShowSimpleMessageBox(SDLMessageBox.SDL_MESSAGEBOX_ERROR, "RetroDragon", error, 0L);
+		}
 		throw new IllegalStateException(error);
+	}
+
+	/** The current context's version as major * 10 + minor, asked of the driver directly. */
+	private static int contextVersion() {
+		long glGetString = SDLVideo.SDL_GL_GetProcAddress("glGetString");
+		String version = glGetString == 0L ? null : MemoryUtil.memASCIISafe(JNI.invokeP(0x1F02, glGetString));
+		if (version == null || version.length() < 3 || version.charAt(1) != '.') {
+			return 0;
+		}
+		return (version.charAt(0) - '0') * 10 + (version.charAt(2) - '0');
 	}
 
 	/** On the window thread. Returns an error message, or null. */

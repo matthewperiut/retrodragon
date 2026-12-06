@@ -23,7 +23,7 @@ import org.lwjgl.sdl.SDL_Event;
 import org.lwjgl.system.MemoryStack;
 
 /**
- * {@code -Dretrodragon.test=true}: an unattended run. Opens a fixed-seed world from the title
+ * {@code -Dretrodragon.test=true} (or {@code RETRODRAGON_TEST=true}): an unattended run. Opens a fixed-seed world from the title
  * screen, looks around, goes from day to night, builds a few blocks, opens the inventory and
  * toggles fullscreen, saving screenshots to {@code retrodragon-test/} and logging the frame rate
  * once a second; then it quits. This is how a backend is checked on a machine with nobody at it.
@@ -31,8 +31,9 @@ import org.lwjgl.system.MemoryStack;
  * spent looking around.
  */
 public final class SelfTest {
-	public static final boolean ENABLED = Boolean.getBoolean("retrodragon.test");
-	private static final double WORLD = Double.parseDouble(System.getProperty("retrodragon.test.seconds", "12"));
+	public static final boolean ENABLED = "true".equals(RetroDragon.setting("test"));
+	private static final double WORLD = Double.parseDouble(
+		RetroDragon.setting("test.seconds") == null ? "12" : RetroDragon.setting("test.seconds"));
 	private static long started, lastReport;
 	private static int frames, step, framesInStep;
 
@@ -44,7 +45,6 @@ public final class SelfTest {
 		long now = System.nanoTime();
 		if (started == 0L) {
 			started = lastReport = now;
-			watch(Thread.currentThread());
 		}
 		lastFrame = now;
 		frames++;
@@ -151,18 +151,20 @@ public final class SelfTest {
 	private static volatile long lastFrame;
 
 	/** Says where every thread is if the game stops producing frames, which a log otherwise cannot show. */
-	private static void watch(Thread game) {
+	public static void watch() {
+		lastFrame = System.nanoTime();
 		Thread watchdog = new Thread(() -> {
 			while (true) {
 				try {
-					Thread.sleep(5000);
+					Thread.sleep(20000);
 				} catch (InterruptedException e) {
 					return;
 				}
-				if (System.nanoTime() - lastFrame > 8_000_000_000L) {
-					StringBuilder dump = new StringBuilder("self-test: no frame for 8 seconds\n");
+				if (System.nanoTime() - lastFrame > 60_000_000_000L) {
+					StringBuilder dump = new StringBuilder("self-test: no frame for a minute\n");
 					Thread.getAllStackTraces().forEach((thread, stack) -> {
-						if (thread == game || thread.getName().startsWith("RetroDragon") || thread.getName().equals("main")) {
+						if (thread.getName().startsWith("Minecraft") || thread.getName().startsWith("RetroDragon mesher")
+								|| thread.getName().equals("main")) {
 							dump.append("  ").append(thread.getName()).append(" (").append(thread.getState()).append(")\n");
 							for (StackTraceElement element : stack) {
 								dump.append("    ").append(element).append('\n');

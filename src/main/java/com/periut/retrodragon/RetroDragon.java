@@ -21,7 +21,8 @@ import org.apache.logging.log4j.Logger;
 /**
  * Entry point, and the one setting the mod has.
  *
- * <p>{@code retrodragon.backend} -- a JVM property, or {@code backend=} in
+ * <p>{@code retrodragon.backend} -- a JVM property, the environment variable
+ * {@code RETRODRAGON_BACKEND}, or {@code backend=} in
  * {@code config/retrodragon.properties} -- chooses the renderer: {@code auto} (Metal on macOS,
  * OpenGL elsewhere), {@code metal}, {@code opengl}, or {@code legacy} for the game's own
  * fixed-function renderer on an OpenGL 2.1 context.
@@ -36,9 +37,18 @@ public final class RetroDragon implements PreLaunchEntrypoint {
 
 	private static String backend;
 
+	/**
+	 * A launch-time setting: the JVM property {@code retrodragon.<name>}, or failing that the
+	 * environment variable {@code RETRODRAGON_<NAME>}, which is easier to set from some launchers.
+	 */
+	public static String setting(String name) {
+		String value = System.getProperty("retrodragon." + name);
+		return value != null ? value : System.getenv("RETRODRAGON_" + name.toUpperCase().replace('.', '_'));
+	}
+
 	public static synchronized String backend() {
 		if (backend == null) {
-			String value = System.getProperty("retrodragon.backend");
+			String value = setting("backend");
 			Path file = FabricLoader.getInstance().getConfigDir().resolve("retrodragon.properties");
 			if (value == null && Files.isRegularFile(file)) {
 				Properties properties = new Properties();
@@ -57,6 +67,9 @@ public final class RetroDragon implements PreLaunchEntrypoint {
 	@Override
 	public void onPreLaunch() {
 		legacy = backend().equals("legacy");
+		if (SelfTest.ENABLED) {
+			SelfTest.watch();
+		}
 		if (System.getProperty("os.name", "").toLowerCase().contains("mac") && !MainThread.available()) {
 			relaunchOnFirstThread();
 		}
