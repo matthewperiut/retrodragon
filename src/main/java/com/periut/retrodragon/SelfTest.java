@@ -37,6 +37,7 @@ public final class SelfTest {
 		RetroDragon.setting("test.seconds") == null ? "12" : RetroDragon.setting("test.seconds"));
 	/** {@code retrodragon.test.server=host:port}: run the test on that server rather than in a new world. */
 	private static final String SERVER = RetroDragon.setting("test.server");
+	private static final boolean FLY = "true".equals(RetroDragon.setting("test.fly"));
 	private static long started, lastReport;
 	private static int frames, step, framesInStep;
 
@@ -57,6 +58,9 @@ public final class SelfTest {
 			lastReport = now;
 		}
 		double seconds = (now - started) / 1.0e9;
+		if (FLY && client.player != null && step == 2) {
+			fly(client, seconds, now);
+		}
 		if (client.player != null && step == 2) {
 			client.player.yaw = (float) Math.floor(seconds) * 20.0F;   // a turn a second, so every direction gets drawn
 			client.player.pitch = 10.0F;
@@ -73,10 +77,16 @@ public final class SelfTest {
 				// StationAPI rewrites a save into a format vanilla cannot read back, so it gets its own.
 				String world = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("stationapi")
 					? "RetroDragonTestStation" : "RetroDragonTest";
+				if (FLY) {   // always over fresh terrain, so every run pays for the same generation
+					world = "RetroDragonFlight" + System.currentTimeMillis();
+				}
 				client.startGame(world, world, 4242L);
 				client.setScreen(null);
 			});
-			case 2 -> at(seconds, 4.0 + WORLD, () -> capture(client, "day"));
+			case 2 -> at(seconds, 4.0 + WORLD, () -> {
+				reportFlight();
+				capture(client, "day");
+			});
 			case 3 -> at(seconds, 4.5 + WORLD, () -> client.world.setTime(18000L));
 			case 4 -> at(seconds, 8.0 + WORLD, () -> capture(client, "night"));
 			case 5 -> at(seconds, 8.5 + WORLD, () -> {
@@ -157,6 +167,41 @@ public final class SelfTest {
 	}
 
 	private static float yawBefore;
+	private static long previousFrame;
+	private static double flightStart;
+	private static final java.util.ArrayList<Float> frameTimes = new java.util.ArrayList<>();
+
+	/**
+	 * {@code retrodragon.test.fly=true}: instead of standing still, cross the world at 20 blocks a
+	 * second, well above the ground, so that new terrain is generated, lit and meshed the whole
+	 * time. Frame times are collected and summarised: this is the measurement behind "does it
+	 * stutter while the world loads".
+	 */
+	private static void fly(Minecraft client, double seconds, long now) {
+		if (flightStart == 0.0) {
+			flightStart = seconds;
+		}
+		double flown = seconds - flightStart;
+		client.player.setPosition(client.world.getSpawnPos().x + flown * 20.0, 100.0, client.world.getSpawnPos().z);
+		client.player.velocityX = client.player.velocityY = client.player.velocityZ = 0.0;
+		if (flown > 3.0 && previousFrame != 0L) {
+			frameTimes.add((now - previousFrame) / 1.0e6F);
+		}
+		previousFrame = now;
+	}
+
+	private static void reportFlight() {
+		if (frameTimes.isEmpty()) {
+			return;
+		}
+		java.util.Collections.sort(frameTimes);
+		int n = frameTimes.size();
+		long slow = frameTimes.stream().filter(ms -> ms > 50.0F).count();
+		RetroDragon.LOGGER.info(String.format(
+			"self-test: flight of %d frames -- median %.2f ms, 99%% %.2f ms, 99.9%% %.2f ms, worst %.1f ms, %d over 50 ms",
+			n, frameTimes.get(n / 2), frameTimes.get(n * 99 / 100), frameTimes.get(Math.min(n - 1, n * 999 / 1000)),
+			frameTimes.get(n - 1), slow));
+	}
 	private static volatile long lastFrame;
 
 	/** Says where every thread is if the game stops producing frames, which a log otherwise cannot show. */

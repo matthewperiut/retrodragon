@@ -54,6 +54,8 @@ public final class Terrain {
 	private static int lastDraws;
 	private static float lastDaylight;
 	private static FloatBuffer offsets = BufferUtils.createFloatBuffer(4096 * 4);
+	/** The one direct buffer meshes pass through on their way to the GPU. */
+	private static ByteBuffer staging = BufferUtils.createByteBuffer(1 << 20);
 
 	private Terrain() {
 	}
@@ -75,8 +77,12 @@ public final class Terrain {
 		for (int at = 0; at < count; at++) {   // stamp the slot into every vertex
 			vertices.putShort(vertices.position() + at * Gpu.TERRAIN_VERTEX + 6, (short) mesh.slot);
 		}
-		int first = allocate(count);
-		Gpu.I.bufUpload(buffer, (long) first * Gpu.TERRAIN_VERTEX, vertices);
+		int first = allocate(count), bytes = count * Gpu.TERRAIN_VERTEX;
+		if (staging.capacity() < bytes) {
+			staging = BufferUtils.createByteBuffer(Integer.highestOneBit(bytes) * 2);
+		}
+		staging.clear().put(0, vertices, vertices.position(), bytes).limit(bytes);
+		Gpu.I.bufUpload(buffer, (long) first * Gpu.TERRAIN_VERTEX, staging);
 		mesh.first[layer] = first;
 		mesh.quads[layer] = count / 4;
 	}

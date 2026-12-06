@@ -270,7 +270,9 @@ public final class Mesher {
 		if (quads == 0) {
 			return null;
 		}
-		ByteBuffer out = ByteBuffer.allocateDirect(quads * 4 * Gpu.TERRAIN_VERTEX).order(ByteOrder.nativeOrder());
+		// On the heap: thousands of short-lived direct buffers exhaust direct memory faster than the
+		// collector releases it, and the JVM answers that with a full, stop-the-world collection.
+		ByteBuffer out = ByteBuffer.allocate(quads * 4 * Gpu.TERRAIN_VERTEX).order(ByteOrder.nativeOrder());
 		int at = 0;
 		for (int quad = 0; quad < quads; quad++) {
 			for (int corner = 0; corner < 4; corner++) {
