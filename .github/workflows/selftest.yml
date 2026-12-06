@@ -30,7 +30,9 @@ jobs:
           - { os: windows-latest, backend: legacy, mesa: true }
           # No Mesa: Windows' built-in OpenGL 1.1, which is what a machine without a usable driver
           # has. The renderer must notice and fall back to legacy by itself.
-          - { os: windows-latest, backend: auto, expect: legacy }
+          # It is also very slow, and beta drops every game tick in a frame that takes over a second,
+          # so this one runs at the shortest render distance.
+          - { os: windows-latest, backend: auto, expect: legacy, options: "viewDistance:3\nfancyGraphics:false\nao:false\n" }
           - { os: macos-latest, backend: metal }
           - { os: macos-latest, backend: opengl }
     steps:
@@ -64,6 +66,7 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
+          mkdir -p run && printf '${{ matrix.options }}' > run/options.txt
           export RETRODRAGON_TEST=true RETRODRAGON_BACKEND=${{ matrix.backend }}
           run="./gradlew runClient"
           if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a -s '-screen 0 1280x800x24' $run"; fi
