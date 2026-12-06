@@ -420,6 +420,9 @@ public final class Window {
 
 	private static void setFocused(boolean now) {
 		focused = now;
+		if (SelfTest.ENABLED) {
+			RetroDragon.LOGGER.info("self-test: window {} focus", now ? "gained" : "lost");
+		}
 		MacOS.setFocused(now);
 		if (!now) {   // no key-up will arrive for anything held while focus was away
 			java.util.Arrays.fill(keyDown, false);

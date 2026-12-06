@@ -70,7 +70,7 @@ jobs:
           # The verdict is read from the log below, not from the exit code: a machine with no audio
           # device can die inside OpenAL after the game has already shut down cleanly.
           eval "$run" > run.log 2>&1 || true
-          grep -E "graphics:|self-test: (PASS|FAIL|resized|fullscreen|windowed|no frame)|UnsatisfiedLink|not supported by RetroDragon|needs OpenGL" run.log || true
+          grep -E "graphics:|self-test: (PASS|FAIL|resized|fullscreen|windowed|no frame|window|  screen)|UnsatisfiedLink|not supported by RetroDragon|needs OpenGL" run.log || true
 
       - name: Verdict
         shell: bash

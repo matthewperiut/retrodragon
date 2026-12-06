@@ -190,6 +190,11 @@ public final class SelfTest {
 		boolean ok = check.getAsBoolean();
 		if (ok || (++framesInStep > 20 && seconds > from + 10.0)) {
 			expect(what, ok);
+			if (!ok) {
+				Minecraft client = (Minecraft) net.fabricmc.loader.api.FabricLoader.getInstance().getGameInstance();
+				RetroDragon.LOGGER.info("self-test:   screen={} active={} grabbed={} E down={}", client.currentScreen,
+					Display.isActive(), Mouse.isGrabbed(), org.lwjgl.input.Keyboard.isKeyDown(org.lwjgl.input.Keyboard.KEY_E));
+			}
 			step++;
 			framesInStep = 0;
 			then.run();
