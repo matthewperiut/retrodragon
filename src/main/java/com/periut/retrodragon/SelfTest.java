@@ -38,6 +38,12 @@ public final class SelfTest {
 	/** {@code retrodragon.test.server=host:port}: run the test on that server rather than in a new world. */
 	private static final String SERVER = RetroDragon.setting("test.server");
 	private static final boolean FLY = "true".equals(RetroDragon.setting("test.fly"));
+	/**
+	 * {@code retrodragon.test.water=true}: the "day" screenshot looks across a 128 x 128 sheet of
+	 * still water at a shallow angle, the view where texture filtering (RGSS, mipmaps) shows its faults.
+	 */
+	private static final boolean WATER = "true".equals(RetroDragon.setting("test.water"));
+	private static int waterX, waterZ;
 	private static long started, lastReport;
 	private static int frames, step, framesInStep;
 
@@ -61,7 +67,9 @@ public final class SelfTest {
 		if (FLY && client.player != null && step == 2) {
 			fly(client, seconds, now);
 		}
-		if (client.player != null && step == 2) {
+		if (WATER && client.player != null && step == 2) {
+			water(client);
+		} else if (client.player != null && step == 2) {
 			client.player.yaw = (float) Math.floor(seconds) * 20.0F;   // a turn a second, so every direction gets drawn
 			client.player.pitch = 10.0F;
 		}
@@ -280,6 +288,25 @@ public final class SelfTest {
 			framesInStep = 0;
 			action.run();
 		}
+	}
+
+	/** Builds the water sheet once, then holds the player at its edge looking across it. */
+	private static void water(Minecraft client) {
+		if (waterX == 0 && waterZ == 0) {
+			waterX = MathHelper.floor(client.player.x) - 64;
+			waterZ = MathHelper.floor(client.player.z) + 2;
+			for (int x = -1; x <= 128; x++) {
+				for (int z = -1; z <= 128; z++) {
+					client.world.setBlock(waterX + x, 99, waterZ + z, Block.STONE.id);
+					boolean wall = x < 0 || z < 0 || x == 128 || z == 128;
+					client.world.setBlock(waterX + x, 100, waterZ + z, wall ? Block.STONE.id : Block.WATER.id);
+				}
+			}
+		}
+		client.player.setPosition(waterX + 64.5, 102.4, waterZ - 1.5);
+		client.player.velocityX = client.player.velocityY = client.player.velocityZ = 0.0;
+		client.player.yaw = 0.0F;
+		client.player.pitch = 6.0F;
 	}
 
 	/** A few blocks three ahead of the player, and things to hold. */

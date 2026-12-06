@@ -26,7 +26,7 @@ public abstract class Gpu {
 	public static final long SCISSOR = 1L << 21;
 
 	// ---- sampler word ----
-	public static final int MAG_LINEAR = 1, MIN_LINEAR = 2, CLAMP = 4;
+	public static final int MAG_LINEAR = 1, MIN_LINEAR = 2, CLAMP = 4, MIPMAP = 8;
 
 	// ---- uniform block, in floats; the shaders declare the same thing as vec4 u[12] ----
 	public static final int U_PROJ = 0, U_VIEW = 16, U_FOG_COLOR = 32;
@@ -34,7 +34,7 @@ public abstract class Gpu {
 	public static final int U_FOG = 36;
 	/** alpha-test reference (negative = off), textured (0/1), terrain daylight, unused. */
 	public static final int U_MISC = 40;
-	/** polygon offset factor and units; not read by any shader. */
+	/** polygon offset factor and units (not read by any shader); RGSS on terrain (0/1), atlas tile size in uv. */
 	public static final int U_OFFSET = 44;
 	public static final int U_SIZE = 48;
 
@@ -63,9 +63,34 @@ public abstract class Gpu {
 
 	public abstract void scissor(int x, int y, int width, int height);
 
-	public abstract long texCreate(int width, int height);
+	public final long texCreate(int width, int height) {
+		return texCreate(width, height, 1);
+	}
 
-	public abstract void texUpload(long tex, int x, int y, int width, int height, ByteBuffer rgba);
+	/** RGBA8 with {@code levels} mip levels, level 0 included. */
+	public abstract long texCreate(int width, int height, int levels);
+
+	public final void texUpload(long tex, int x, int y, int width, int height, ByteBuffer rgba) {
+		texUpload(tex, 0, x, y, width, height, rgba);
+	}
+
+	public abstract void texUpload(long tex, int level, int x, int y, int width, int height, ByteBuffer rgba);
+
+	/** Level 0 back into {@code rgba}, top row first, as it was uploaded. */
+	public abstract void texRead(long tex, int width, int height, ByteBuffer rgba);
+
+	/**
+	 * Sends drawing to an offscreen world target of {@code width} x {@code height} pixels until
+	 * {@link #endWorld}. Viewports and scissors arrive already scaled to it.
+	 */
+	public abstract void beginWorld(int width, int height);
+
+	/**
+	 * Back to the window, which receives the world target resampled to its size: {@code filter} 0
+	 * nearest, 1 bilinear (box-averaged when shrinking), 2 bicubic; with {@code fxaa}, FXAA instead.
+	 * The window's depth is cleared, so what is drawn next is not hidden by stale depth.
+	 */
+	public abstract void endWorld(int filter, boolean fxaa);
 
 	public abstract void texDelete(long tex);
 
@@ -94,6 +119,7 @@ public abstract class Gpu {
 		long state, long tex, int sampler, float[] uniforms);
 
 	public abstract void destroy();
+
 
 	/** 0 1 2, 0 2 3 for every quad. */
 	static int[] quadIndexPattern(int quads) {

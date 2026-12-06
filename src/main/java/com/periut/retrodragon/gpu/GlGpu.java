@@ -32,7 +32,7 @@ public final class GlGpu extends Gpu {
 	private final int[] programs = new int[2], uniformLocation = new int[2];
 	private final float[][] programUniforms = new float[2][U_SIZE];
 	private final FloatBuffer uniformBuffer = BufferUtils.createFloatBuffer(U_SIZE);
-	private final int[] samplers = new int[8];
+	private final int[] samplers = new int[16];
 
 	private final int streamArray = glGenVertexArrays(), terrainArray = glGenVertexArrays();
 	private int streamBuffer, streamAt;
@@ -44,6 +44,11 @@ public final class GlGpu extends Gpu {
 	private PointerBuffer starts = BufferUtils.createPointerBuffer(1024);
 
 	private long boundState = -1L, boundTexture;
+	private int width, height;
+
+	// the world target and the pass that resamples it into the window
+	private int worldFramebuffer, worldColor, worldDepth, worldWidth, worldHeight;
+	private int postProgram, postArray, postSampler, postParams;
 	private int boundProgram = -1, boundSampler = -1;
 	private float boundFactor, boundUnits;
 
@@ -127,6 +132,8 @@ public final class GlGpu extends Gpu {
 
 	@Override
 	public void resize(int width, int height) {
+		this.width = width;
+		this.height = height;
 	}
 
 	@Override
@@ -161,19 +168,97 @@ public final class GlGpu extends Gpu {
 	}
 
 	@Override
-	public long texCreate(int width, int height) {
+	public long texCreate(int width, int height, int levels) {
 		int tex = glGenTextures();
 		glBindTexture(GL_TEXTURE_2D, tex);
 		boundTexture = tex;
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+		for (int level = 0; level < levels; level++) {
+			glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, Math.max(1, width >> level), Math.max(1, height >> level), 0,
+				GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
+		}
 		return tex;
 	}
 
 	@Override
-	public void texUpload(long tex, int x, int y, int width, int height, ByteBuffer rgba) {
+	public void texUpload(long tex, int level, int x, int y, int width, int height, ByteBuffer rgba) {
 		texture(tex);
-		glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		glTexSubImage2D(GL_TEXTURE_2D, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	}
+
+	@Override
+	public void texRead(long tex, int width, int height, ByteBuffer rgba) {
+		texture(tex);
+		glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	}
+
+	@Override
+	public void beginWorld(int w, int h) {
+		if (worldFramebuffer == 0) {
+			worldFramebuffer = glGenFramebuffers();
+			worldColor = glGenTextures();
+			worldDepth = glGenRenderbuffers();
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, worldFramebuffer);
+		if (w != worldWidth || h != worldHeight) {
+			worldWidth = w;
+			worldHeight = h;
+			glBindTexture(GL_TEXTURE_2D, worldColor);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
+			boundTexture = -1L;
+			glBindRenderbuffer(GL_RENDERBUFFER, worldDepth);
+			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, worldColor, 0);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, worldDepth);
+		}
+	}
+
+	@Override
+	public void endWorld(int filter, boolean fxaa) {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		if (postProgram == 0) {
+			postProgram = glCreateProgram();
+			for (int stage = 0; stage < 2; stage++) {
+				int shader = glCreateShader(stage == 0 ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+				glShaderSource(shader, "#version 330 core\n" + (stage == 0 ? POST_VERTEX : POST_FRAGMENT));
+				glCompileShader(shader);
+				if (glGetShaderi(shader, GL_COMPILE_STATUS) == 0) {
+					throw new IllegalStateException("resample shader failed to compile: " + glGetShaderInfoLog(shader));
+				}
+				glAttachShader(postProgram, shader);
+			}
+			glLinkProgram(postProgram);
+			glUseProgram(postProgram);
+			glUniform1i(glGetUniformLocation(postProgram, "src"), 0);
+			postParams = glGetUniformLocation(postProgram, "p");
+			postArray = glGenVertexArrays();
+			postSampler = glGenSamplers();
+			glSamplerParameteri(postSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glSamplerParameteri(postSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glSamplerParameteri(postSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glSamplerParameteri(postSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
+		glViewport(0, 0, width, height);
+		glDisable(GL_BLEND);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_CULL_FACE);
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_POLYGON_OFFSET_FILL);
+		glColorMask(true, true, true, true);
+		glUseProgram(postProgram);
+		glUniform4f(postParams, filter, fxaa ? 1.0F : 0.0F, 1.0F / width, 1.0F / height);
+		glBindVertexArray(postArray);
+		glBindTexture(GL_TEXTURE_2D, worldColor);
+		glBindSampler(0, postSampler);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		glDepthMask(true);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		// Everything cached about bound state is now wrong; the next draw sets it all again.
+		boundState = -1L;
+		boundTexture = -1L;
+		boundProgram = -1;
+		boundSampler = -1;
 	}
 
 	@Override
@@ -241,11 +326,13 @@ public final class GlGpu extends Gpu {
 		}
 		texture(tex);
 		if (sampler != boundSampler) {
-			int key = sampler & 7;
+			int key = sampler & 15;
 			if (samplers[key] == 0) {
 				samplers[key] = glGenSamplers();
+				boolean linear = (key & MIN_LINEAR) != 0;
 				glSamplerParameteri(samplers[key], GL_TEXTURE_MAG_FILTER, (key & MAG_LINEAR) != 0 ? GL_LINEAR : GL_NEAREST);
-				glSamplerParameteri(samplers[key], GL_TEXTURE_MIN_FILTER, (key & MIN_LINEAR) != 0 ? GL_LINEAR : GL_NEAREST);
+				glSamplerParameteri(samplers[key], GL_TEXTURE_MIN_FILTER, (key & MIPMAP) == 0 ? (linear ? GL_LINEAR : GL_NEAREST)
+					: linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR);
 				int wrap = (key & CLAMP) != 0 ? GL_CLAMP_TO_EDGE : GL_REPEAT;
 				glSamplerParameteri(samplers[key], GL_TEXTURE_WRAP_S, wrap);
 				glSamplerParameteri(samplers[key], GL_TEXTURE_WRAP_T, wrap);
@@ -386,6 +473,72 @@ public final class GlGpu extends Gpu {
 	public void destroy() {
 	}
 
+	private static final String POST_VERTEX = """
+		out vec2 uv;
+		void main() {
+			vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+			uv = p;
+			gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+		}
+		""";
+
+	/** The world target into the window: nearest, bilinear (box-averaged when shrinking), bicubic, or FXAA. */
+	private static final String POST_FRAGMENT = """
+		uniform sampler2D src;
+		uniform vec4 p;   // filter, fxaa, 1 / window size
+		in vec2 uv;
+		out vec4 color;
+		float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+		vec3 fxaa(vec2 at, vec2 r) {
+			vec3 nw = texture(src, at + vec2(-1.0, -1.0) * r).rgb, ne = texture(src, at + vec2(1.0, -1.0) * r).rgb;
+			vec3 sw = texture(src, at + vec2(-1.0, 1.0) * r).rgb, se = texture(src, at + vec2(1.0, 1.0) * r).rgb;
+			vec3 m = texture(src, at).rgb;
+			float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se), lm = luma(m);
+			float lo = min(lm, min(min(lnw, lne), min(lsw, lse))), hi = max(lm, max(max(lnw, lne), max(lsw, lse)));
+			vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+			float reduce = max((lnw + lne + lsw + lse) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
+			dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0) * r;
+			vec3 a = 0.5 * (texture(src, at + dir * (1.0 / 3.0 - 0.5)).rgb + texture(src, at + dir * (2.0 / 3.0 - 0.5)).rgb);
+			vec3 b = a * 0.5 + 0.25 * (texture(src, at - dir * 0.5).rgb + texture(src, at + dir * 0.5).rgb);
+			float lb = luma(b);
+			return lb < lo || lb > hi ? a : b;
+		}
+		vec4 weights(float t) {
+			float t2 = t * t, t3 = t2 * t;
+			return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+		}
+		void main() {
+			ivec2 isize = textureSize(src, 0);
+			vec2 size = vec2(isize), r = 1.0 / size;
+			vec3 c = vec3(0.0);
+			if (p.y > 0.5) {
+				c = fxaa(uv, r);
+			} else if (p.x < 0.5) {
+				c = texelFetch(src, clamp(ivec2(uv * size), ivec2(0), isize - 1), 0).rgb;
+			} else if (p.x < 1.5) {
+				vec2 footprint = size * p.zw;   // world pixels per window pixel
+				int k = int(clamp(ceil(max(footprint.x, footprint.y)), 1.0, 4.0));
+				for (int j = 0; j < k; j++) {
+					for (int i = 0; i < k; i++) {
+						c += texture(src, uv + ((vec2(i, j) + 0.5) / float(k) - 0.5) * footprint * r).rgb;
+					}
+				}
+				c /= float(k * k);
+			} else {
+				vec2 at = uv * size - 0.5, f = fract(at);
+				ivec2 base = ivec2(floor(at));
+				vec4 wx = weights(f.x), wy = weights(f.y);
+				for (int j = 0; j < 4; j++) {
+					for (int i = 0; i < 4; i++) {
+						c += texelFetch(src, clamp(base + ivec2(i - 1, j - 1), ivec2(0), isize - 1), 0).rgb * wx[i] * wy[j];
+					}
+				}
+				c = clamp(c, 0.0, 1.0);
+			}
+			color = vec4(c, 1.0);
+		}
+		""";
+
 	private static final String VERTEX_SHADER = """
 		layout(location = 0) in vec3 aPosition; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aColor;
 		out vec4 vColor; out vec2 vUv; out vec3 vEye;
@@ -413,7 +566,20 @@ public final class GlGpu extends Gpu {
 		out vec4 color;
 		void main() {
 			vec4 c = vColor;
-			if (u[10].y > 0.5) c *= texture(tex, vUv);
+			if (u[10].y > 0.5) {
+				if (u[11].z > 0.5) {
+					// RGSS: four samples on a rotated grid inside the pixel, each kept on the atlas tile
+					// the pixel's centre is on. At a grazing angle a pixel spans many texels, and
+					// unclamped samples reach the neighbouring tiles: water sits among purple placeholders.
+					vec2 dx = dFdx(vUv), dy = dFdy(vUv), edge = 0.5 / vec2(textureSize(tex, 0));
+					float tile = u[11].w > 0.0 ? u[11].w : 1.0 / 16.0;
+					vec2 lo = floor(vUv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
+					c *= 0.25 * (texture(tex, clamp(vUv + dx * 0.125 + dy * 0.375, lo, hi)) + texture(tex, clamp(vUv - dx * 0.375 + dy * 0.125, lo, hi))
+						+ texture(tex, clamp(vUv + dx * 0.375 - dy * 0.125, lo, hi)) + texture(tex, clamp(vUv - dx * 0.125 - dy * 0.375, lo, hi)));
+				} else {
+					c *= texture(tex, vUv);
+				}
+			}
 			if (c.a <= u[10].x) discard;
 			float mode = u[9].w;
 			if (mode > 0.5) {

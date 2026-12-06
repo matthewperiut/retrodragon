@@ -1,6 +1,7 @@
 package com.periut.retrodragon.mixin;
 
 import com.periut.retrodragon.SelfTest;
+import com.periut.retrodragon.gl.Gl;
 import com.periut.retrodragon.window.Window;
 
 import net.minecraft.client.Minecraft;
@@ -23,6 +24,18 @@ public class GameRendererMixin {
 	@Inject(method = "onFrameUpdate(F)V", at = @At("HEAD"))
 	private void retrodragon$vsync(float tickDelta, CallbackInfo ci) {
 		Window.defaultVsync(client.options.fpsLimit != 0);
+	}
+
+	/** Render scale and FXAA apply to the world alone: it is drawn offscreen, the HUD after it is not. */
+	@Inject(method = "onFrameUpdate(F)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/render/GameRenderer;renderFrame(FJ)V"))
+	private void retrodragon$beginWorld(float tickDelta, CallbackInfo ci) {
+		Gl.beginWorld();
+	}
+
+	@Inject(method = "onFrameUpdate(F)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/render/GameRenderer;renderFrame(FJ)V",
+		shift = At.Shift.AFTER))
+	private void retrodragon$endWorld(float tickDelta, CallbackInfo ci) {
+		Gl.endWorld();
 	}
 
 	@Inject(method = "onFrameUpdate(F)V", at = @At("TAIL"))

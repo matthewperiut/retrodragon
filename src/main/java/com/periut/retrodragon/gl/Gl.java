@@ -53,6 +53,14 @@ public final class Gl {
 	private static long[] texHandle = new long[256];
 	private static int[] texWidth = new int[256], texHeight = new int[256], texSampler = new int[256];
 	private static int nextTexture = 1, bound, proxyWidth, proxyHeight;
+	/** The block atlas (any texture terrain has been drawn with): a CPU copy of level 0, and its mip levels. */
+	private static boolean[] texAtlas = new boolean[256];
+	private static byte[][] texShadow = new byte[256][];
+	private static int[] texLevels = new int[256];
+
+	// ---- the world target: world pixels per window pixel while the world is drawn offscreen ----
+	private static boolean worldTarget;
+	private static float worldScaleX = 1.0F, worldScaleY = 1.0F;
 	private static int unpackAlignment = 4, packAlignment = 4;
 
 	// ---- client arrays and glBegin ----
@@ -114,7 +122,12 @@ public final class Gl {
 
 	static void draw(ByteBuffer vertices, int count) {
 		uniforms();
-		Gpu.I.draw(vertices, count, state(), texture(), texSampler[bound], U);
+		Gpu.I.draw(vertices, count, state(), texture(), sampler(), U);
+	}
+
+	/** The bound texture's sampler, sampling its mip levels when it has them and mipmaps are on. */
+	private static int sampler() {
+		return texLevels[bound] > 1 && com.periut.retrodragon.Settings.mipmaps() ? texSampler[bound] | Gpu.MIPMAP : texSampler[bound];
 	}
 
 	/** Terrain, under whatever state, texture and fog the game has set up for the layer. */
@@ -123,8 +136,136 @@ public final class Gl {
 		uniforms();
 		System.arraycopy(modelview(), 0, U, Gpu.U_VIEW, 16);
 		U[Gpu.U_MISC + 2] = daylight;
-		Gpu.I.drawTerrain(buffer, quads, bases, draws, offsets, state(), texture(), texSampler[bound], U);
+		if (bound != 0 && texHandle[bound] != 0L) {
+			atlas(bound);
+		}
+		U[Gpu.U_OFFSET + 2] = com.periut.retrodragon.Settings.rgss() ? 1.0F : 0.0F;
+		U[Gpu.U_OFFSET + 3] = texWidth[bound] > 0 ? (float) tileSize(bound) / texWidth[bound] : 1.0F / 16.0F;
+		Gpu.I.drawTerrain(buffer, quads, bases, draws, offsets, state(), texture(), sampler(), U);
+		U[Gpu.U_OFFSET + 2] = U[Gpu.U_OFFSET + 3] = 0.0F;
 		System.arraycopy(IDENTITY, 0, U, Gpu.U_VIEW, 16);
+	}
+
+	/**
+	 * Marks a texture as the block atlas the first time terrain is drawn with it, keeping a CPU copy
+	 * of it from then on, and gives it mip levels whenever mipmaps are on and it has none yet.
+	 */
+	private static void atlas(int name) {
+		if (!texAtlas[name]) {
+			texAtlas[name] = true;
+			ByteBuffer pixels = ByteBuffer.allocateDirect(texWidth[name] * texHeight[name] * 4);
+			Gpu.I.texRead(texHandle[name], texWidth[name], texHeight[name], pixels);
+			texShadow[name] = new byte[pixels.capacity()];
+			pixels.get(0, texShadow[name]);
+		}
+		if (texLevels[name] <= 1 && com.periut.retrodragon.Settings.mipmaps()) {
+			int levels = Mipmaps.levels(texWidth[name], texHeight[name], tileSize(name));
+			if (levels > 1) {
+				Gpu.I.texDelete(texHandle[name]);
+				texHandle[name] = Gpu.I.texCreate(texWidth[name], texHeight[name], levels);
+				texLevels[name] = levels;
+				Gpu.I.texUpload(texHandle[name], 0, 0, texWidth[name], texHeight[name],
+					ByteBuffer.allocateDirect(texShadow[name].length).put(0, texShadow[name]));
+				uploadLevels(name, 0, 0, texWidth[name], texHeight[name]);
+			}
+		}
+	}
+
+	private static java.lang.reflect.Field retroApiAtlasSize, retroApiSpriteSize;
+	private static boolean retroApiLooked;
+
+	/**
+	 * The side of one atlas tile, in texels. Vanilla's atlas, and a texture pack's, is 16 tiles
+	 * across. RetroAPI grows the atlas when mods add blocks but keeps the tile size, so a 512 atlas
+	 * there can hold 16 texel tiles; it says which through AtlasExpander.
+	 */
+	static int tileSize(int name) {
+		if (!retroApiLooked) {
+			retroApiLooked = true;
+			try {
+				Class<?> expander = Class.forName("com.periut.retroapi.client.texture.AtlasExpander");
+				retroApiAtlasSize = expander.getField("terrainAtlasSize");
+				retroApiSpriteSize = expander.getField("terrainSpriteSize");
+			} catch (ReflectiveOperationException | LinkageError e) {
+				retroApiAtlasSize = retroApiSpriteSize = null;
+			}
+		}
+		if (retroApiAtlasSize != null) {
+			try {
+				int sprite = retroApiSpriteSize.getInt(null);
+				if (retroApiAtlasSize.getInt(null) == texWidth[name] && sprite > 0) {
+					return sprite;
+				}
+			} catch (ReflectiveOperationException e) {
+				retroApiAtlasSize = null;
+			}
+		}
+		return Math.max(1, texWidth[name] / 16);
+	}
+
+	/** Rebuilds every mip level of an atlas over a rectangle of level 0 that changed. */
+	private static void uploadLevels(int name, int x, int y, int width, int height) {
+		int[] area = new int[4];
+		for (int level = 1; level < texLevels[name]; level++) {
+			ByteBuffer pixels = Mipmaps.build(texShadow[name], texWidth[name], level, x, y, width, height, area);
+			Gpu.I.texUpload(texHandle[name], level, area[0], area[1], area[2], area[3], pixels);
+		}
+	}
+
+	/** Keeps an atlas's CPU copy, and its mip levels, in step with an upload to level 0. */
+	private static void atlasUpload(int name, int x, int y, int width, int height, ByteBuffer rgba) {
+		if (!texAtlas[name]) {
+			return;
+		}
+		byte[] shadow = texShadow[name];
+		for (int row = 0; row < height; row++) {
+			rgba.get(rgba.position() + row * width * 4, shadow, ((y + row) * texWidth[name] + x) * 4, width * 4);
+		}
+		if (texLevels[name] > 1) {
+			uploadLevels(name, x, y, width, height);
+		}
+	}
+
+	/**
+	 * Before the game draws the world: when render scale or FXAA asks for it, drawing moves to an
+	 * offscreen target of the scaled size. Only the world goes there; the HUD and screens do not.
+	 */
+	public static void beginWorld() {
+		int windowWidth = com.periut.retrodragon.window.Window.width(), windowHeight = com.periut.retrodragon.window.Window.height();
+		float perPoint = com.periut.retrodragon.window.Window.pixelsPerPoint();
+		float scale = com.periut.retrodragon.Settings.renderScale() / perPoint;   // world pixels per window pixel
+		int width = Math.clamp(Math.round(windowWidth * scale), 1, 16384), height = Math.clamp(Math.round(windowHeight * scale), 1, 16384);
+		if (Gpu.I == null || worldTarget || windowWidth <= 0 || windowHeight <= 0
+				|| width == windowWidth && height == windowHeight && !com.periut.retrodragon.Settings.fxaa()) {
+			return;
+		}
+		Batch.flush();
+		worldTarget = true;
+		worldScaleX = (float) width / windowWidth;
+		worldScaleY = (float) height / windowHeight;
+		Gpu.I.beginWorld(width, height);
+		applyViewport();
+		Gpu.I.scissor(Math.round(scissor[0] * worldScaleX), Math.round(scissor[1] * worldScaleY),
+			Math.round(scissor[2] * worldScaleX), Math.round(scissor[3] * worldScaleY));
+	}
+
+	/** After the world: the target is resampled into the window, and drawing goes back there. */
+	public static void endWorld() {
+		if (!worldTarget) {
+			return;
+		}
+		Batch.flush();
+		boolean upscale = worldScaleX < 1.0F;
+		worldTarget = false;
+		worldScaleX = worldScaleY = 1.0F;
+		Gpu.I.endWorld(com.periut.retrodragon.Settings.filterFor(upscale), com.periut.retrodragon.Settings.fxaa());
+		applyViewport();
+		Gpu.I.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+	}
+
+	private static void applyViewport() {
+		Gpu.I.viewport(Math.round(viewport[0] * worldScaleX), Math.round(viewport[1] * worldScaleY),
+			Math.round(viewport[2] * worldScaleX), Math.round(viewport[3] * worldScaleY));
 	}
 
 	/** End of the game's frame: everything batched goes out and the backend presents. */
@@ -405,7 +546,7 @@ public final class Gl {
 			viewport[1] = y;
 			viewport[2] = width;
 			viewport[3] = height;
-			Gpu.I.viewport(x, y, width, height);
+			applyViewport();
 		}
 	}
 
@@ -415,7 +556,8 @@ public final class Gl {
 		scissor[1] = y;
 		scissor[2] = width;
 		scissor[3] = height;
-		Gpu.I.scissor(x, y, width, height);
+		Gpu.I.scissor(Math.round(x * worldScaleX), Math.round(y * worldScaleY),
+			Math.round(width * worldScaleX), Math.round(height * worldScaleY));
 	}
 
 	public static void glClearColor(float r, float g, float b, float a) {
@@ -772,6 +914,9 @@ public final class Gl {
 			texWidth = Arrays.copyOf(texWidth, nextTexture * 2);
 			texHeight = Arrays.copyOf(texHeight, nextTexture * 2);
 			texSampler = Arrays.copyOf(texSampler, nextTexture * 2);
+			texAtlas = Arrays.copyOf(texAtlas, nextTexture * 2);
+			texShadow = Arrays.copyOf(texShadow, nextTexture * 2);
+			texLevels = Arrays.copyOf(texLevels, nextTexture * 2);
 		}
 		texSampler[nextTexture] = Gpu.MAG_LINEAR | Gpu.MIN_LINEAR;
 		return nextTexture++;
@@ -789,6 +934,9 @@ public final class Gl {
 			Gpu.I.texDelete(texHandle[name]);
 			texHandle[name] = 0L;
 			texWidth[name] = texHeight[name] = 0;
+			texAtlas[name] = false;
+			texShadow[name] = null;
+			texLevels[name] = 0;
 		}
 	}
 
@@ -853,7 +1001,7 @@ public final class Gl {
 			proxyHeight = fits ? height : 0;
 		}
 		if (target != 0x0DE1 || level != 0 || bound == 0 || width <= 0 || height <= 0) {
-			return;   // no mipmaps: beta has none, and every level but the first would go unused
+			return;   // the game's own mip levels are ignored; the block atlas gets RetroDragon's (Mipmaps)
 		}
 		Batch.flush();
 		if (texHandle[bound] == 0L || texWidth[bound] != width || texHeight[bound] != height) {
@@ -863,9 +1011,15 @@ public final class Gl {
 			texHandle[bound] = Gpu.I.texCreate(width, height);
 			texWidth[bound] = width;
 			texHeight[bound] = height;
+			if (texAtlas[bound]) {   // a new size: the copy starts over, and the levels are rebuilt at the next terrain draw
+				texShadow[bound] = new byte[width * height * 4];
+				texLevels[bound] = 0;
+			}
 		}
 		if (pixels != null) {
-			Gpu.I.texUpload(texHandle[bound], 0, 0, width, height, Pixels.unpack(format, type, width, height, pixels, unpackAlignment));
+			ByteBuffer rgba = Pixels.unpack(format, type, width, height, pixels, unpackAlignment);
+			Gpu.I.texUpload(texHandle[bound], 0, 0, width, height, rgba);
+			atlasUpload(bound, 0, 0, width, height, rgba);
 		}
 	}
 
@@ -886,7 +1040,9 @@ public final class Gl {
 			return;
 		}
 		Batch.flush();
-		Gpu.I.texUpload(texHandle[bound], x, y, width, height, Pixels.unpack(format, type, width, height, pixels, unpackAlignment));
+		ByteBuffer rgba = Pixels.unpack(format, type, width, height, pixels, unpackAlignment);
+		Gpu.I.texUpload(texHandle[bound], x, y, width, height, rgba);
+		atlasUpload(bound, x, y, width, height, rgba);
 	}
 
 	public static void glCopyTexSubImage2D(int target, int level, int xOffset, int yOffset, int x, int y,

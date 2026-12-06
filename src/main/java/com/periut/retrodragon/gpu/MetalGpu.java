@@ -57,13 +57,19 @@ public final class MetalGpu extends Gpu {
 	private final MemorySegment scratch = arena.allocate(64, 8);
 	private final MemorySegment uniformBytes = arena.allocate(U_SIZE * 4L, 16);
 	private final long layer, device, queue;
-	private final long vertexMain, terrainMain, fragmentMain, vertexLayout, terrainLayout, white;
+	private final long vertexMain, terrainMain, fragmentMain, postVertex, postFragment, vertexLayout, terrainLayout, white;
 	private final Map<Integer, Long> pipelines = new HashMap<>();
 	private final long[] depthStates = new long[32];
-	private final long[] samplers = new long[8];
+	private final long[] samplers = new long[16];
 
 	private int width, height;
 	private long depthTexture;
+
+	// the world target, while one is in use, and the pass that resamples it into the drawable
+	private boolean world;
+	private long worldColor, worldDepth, postPipeline, postSampler;
+	private int worldWidth, worldHeight;
+	private final MemorySegment postParams = arena.allocate(16, 16);
 
 	// frame
 	private long pool, commands, drawable, encoder;
@@ -120,6 +126,8 @@ public final class MetalGpu extends Gpu {
 		vertexMain = send(library, "newFunctionWithName:", ObjC.string("vertexMain"));
 		terrainMain = send(library, "newFunctionWithName:", ObjC.string("terrainMain"));
 		fragmentMain = send(library, "newFunctionWithName:", ObjC.string("fragmentMain"));
+		postVertex = send(library, "newFunctionWithName:", ObjC.string("postVertex"));
+		postFragment = send(library, "newFunctionWithName:", ObjC.string("postFragment"));
 		// MTLVertexFormat: float3 30, float2 29, uchar4Normalized 9, short4 18, ushort2Normalized 19
 		vertexLayout = layout(VERTEX, 30, 0, 29, 12, 9, 20);
 		terrainLayout = layout(TERRAIN_VERTEX, 18, 0, 19, 8, 9, 12);
@@ -204,11 +212,11 @@ public final class MetalGpu extends Gpu {
 		}
 		long descriptor = send(cls("MTLRenderPassDescriptor"), "renderPassDescriptor");
 		long color = send(send(descriptor, "colorAttachments"), "objectAtIndexedSubscript:", 0);
-		send(color, "setTexture:", send(drawable, "texture"));
+		send(color, "setTexture:", world ? worldColor : send(drawable, "texture"));
 		send(color, "setLoadAction:", clearColor ? 2 : 1);
 		send(color, "setStoreAction:", 1);
 		long depth = send(descriptor, "depthAttachment");
-		send(depth, "setTexture:", depthTexture);
+		send(depth, "setTexture:", world ? worldDepth : depthTexture);
 		send(depth, "setLoadAction:", clearDepth ? 2 : 1);
 		send(depth, "setStoreAction:", 1);
 		try {
@@ -239,7 +247,16 @@ public final class MetalGpu extends Gpu {
 		}
 	}
 
+	private int targetWidth() {
+		return world ? worldWidth : width;
+	}
+
+	private int targetHeight() {
+		return world ? worldHeight : height;
+	}
+
 	private void applyViewport() {
+		int width = targetWidth(), height = targetHeight();
 		int w = viewport[2] > 0 ? viewport[2] : width, h = viewport[3] > 0 ? viewport[3] : height;
 		double[] values = { viewport[0], height - viewport[1] - h, w, h, 0.0, 1.0 };
 		for (int i = 0; i < 6; i++) {
@@ -253,6 +270,7 @@ public final class MetalGpu extends Gpu {
 	}
 
 	private void applyScissor(boolean on) {
+		int width = targetWidth(), height = targetHeight();
 		long x = 0, y = 0, w = width, h = height;
 		if (on) {
 			x = Math.clamp(scissor[0], 0, width);
@@ -331,10 +349,100 @@ public final class MetalGpu extends Gpu {
 	// ---- textures ----
 
 	@Override
-	public long texCreate(int w, int h) {
+	public long texCreate(int w, int h, int levels) {
 		long descriptor = send(cls("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
-			RGBA8, w, h, 0);
+			RGBA8, w, h, levels > 1 ? 1 : 0);
+		if (levels > 1) {
+			send(descriptor, "setMipmapLevelCount:", levels);
+		}
 		return send(device, "newTextureWithDescriptor:", descriptor);
+	}
+
+	@Override
+	public void texRead(long tex, int w, int h, ByteBuffer rgba) {
+		region(0, 0, w, h);
+		try {
+			GET_BYTES.invokeExact(tex, sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"),
+				MemorySegment.ofBuffer(rgba).address(), w * 4L, scratch, 0L);
+		} catch (Throwable t) {
+			throw new IllegalStateException(t);
+		}
+	}
+
+	@Override
+	public void beginWorld(int w, int h) {
+		frame();
+		if (clearColor || clearDepth) {
+			pass();   // a clear meant for the window lands there before drawing moves away
+		}
+		endPass();
+		if (w != worldWidth || h != worldHeight) {
+			if (worldColor != 0L) {
+				send(worldColor, "release");
+				send(worldDepth, "release");
+			}
+			worldWidth = w;
+			worldHeight = h;
+			worldColor = target(BGRA8, w, h, 5);   // render target and shader read
+			worldDepth = target(DEPTH32F, w, h, 4);
+		}
+		world = true;
+	}
+
+	private long target(int format, int w, int h, int usage) {
+		long descriptor = send(cls("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+			format, w, h, 0);
+		send(descriptor, "setUsage:", usage);
+		send(descriptor, "setStorageMode:", 2);   // private
+		return send(device, "newTextureWithDescriptor:", descriptor);
+	}
+
+	@Override
+	public void endWorld(int filter, boolean fxaa) {
+		frame();
+		if (clearColor || clearDepth) {
+			pass();
+		}
+		endPass();
+		world = false;
+		if (drawable == 0L) {
+			return;
+		}
+		if (postPipeline == 0L) {
+			long descriptor = send(send(cls("MTLRenderPipelineDescriptor"), "alloc"), "init");
+			send(descriptor, "setVertexFunction:", postVertex);
+			send(descriptor, "setFragmentFunction:", postFragment);
+			send(send(send(descriptor, "colorAttachments"), "objectAtIndexedSubscript:", 0), "setPixelFormat:", BGRA8);
+			scratch.set(JAVA_LONG, 0, 0L);
+			postPipeline = send(device, "newRenderPipelineStateWithDescriptor:error:", descriptor, scratch.address());
+			if (postPipeline == 0L) {
+				throw new IllegalStateException("Metal resample pipeline: "
+					+ ObjC.string(send(scratch.get(JAVA_LONG, 0), "localizedDescription")));
+			}
+			send(descriptor, "release");
+			long samplerDescriptor = send(send(cls("MTLSamplerDescriptor"), "alloc"), "init");
+			send(samplerDescriptor, "setMagFilter:", 1);
+			send(samplerDescriptor, "setMinFilter:", 1);
+			postSampler = send(device, "newSamplerStateWithDescriptor:", samplerDescriptor);   // clamp to edge by default
+			send(samplerDescriptor, "release");
+		}
+		long descriptor = send(cls("MTLRenderPassDescriptor"), "renderPassDescriptor");
+		long color = send(send(descriptor, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+		send(color, "setTexture:", send(drawable, "texture"));
+		send(color, "setLoadAction:", 0);   // every pixel is written
+		send(color, "setStoreAction:", 1);
+		long post = send(commands, "renderCommandEncoderWithDescriptor:", descriptor);
+		postParams.set(JAVA_FLOAT, 0, filter);
+		postParams.set(JAVA_FLOAT, 4, fxaa ? 1.0F : 0.0F);
+		postParams.set(JAVA_FLOAT, 8, 1.0F / width);
+		postParams.set(JAVA_FLOAT, 12, 1.0F / height);
+		send(post, SET_PIPELINE, postPipeline);
+		send(post, SET_TEXTURE, worldColor, 0);
+		send(post, SET_SAMPLER, postSampler, 0);
+		send(post, SET_FRAGMENT_BYTES, postParams.address(), 16L, 0);
+		send(post, DRAW, 3, 0, 3);
+		send(post, "endEncoding");
+		clearDepth = true;   // what comes next must not be hidden by the window's stale depth
 	}
 
 	private void region(int x, int y, int w, int h) {
@@ -345,10 +453,10 @@ public final class MetalGpu extends Gpu {
 	}
 
 	@Override
-	public void texUpload(long tex, int x, int y, int w, int h, ByteBuffer rgba) {
+	public void texUpload(long tex, int level, int x, int y, int w, int h, ByteBuffer rgba) {
 		region(x, y, w, h);
 		try {
-			REPLACE_REGION.invokeExact(tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), scratch, 0L,
+			REPLACE_REGION.invokeExact(tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), scratch, (long) level,
 				MemorySegment.ofBuffer(rgba).address(), w * 4L);
 		} catch (Throwable t) {
 			throw new IllegalStateException(t);
@@ -408,6 +516,7 @@ public final class MetalGpu extends Gpu {
 		long descriptor = send(send(cls("MTLSamplerDescriptor"), "alloc"), "init");
 		send(descriptor, "setMagFilter:", key & MAG_LINEAR);
 		send(descriptor, "setMinFilter:", (key & MIN_LINEAR) >> 1);
+		send(descriptor, "setMipFilter:", (key & MIPMAP) != 0 ? 2 : 0);   // linear between levels, or none
 		int address = (key & CLAMP) != 0 ? 0 : 2;   // clamp to edge / repeat
 		send(descriptor, "setSAddressMode:", address);
 		send(descriptor, "setTAddressMode:", address);
@@ -460,11 +569,11 @@ public final class MetalGpu extends Gpu {
 		if (tex != boundTexture) {
 			send(encoder, SET_TEXTURE, boundTexture = tex, 0);
 		}
-		if (samplers[samplerKey & 7] == 0L) {
-			samplers[samplerKey & 7] = sampler(samplerKey & 7);
+		if (samplers[samplerKey & 15] == 0L) {
+			samplers[samplerKey & 15] = sampler(samplerKey & 15);
 		}
-		if (samplers[samplerKey & 7] != boundSampler) {
-			send(encoder, SET_SAMPLER, boundSampler = samplers[samplerKey & 7], 0);
+		if (samplers[samplerKey & 15] != boundSampler) {
+			send(encoder, SET_SAMPLER, boundSampler = samplers[samplerKey & 15], 0);
 		}
 	}
 
@@ -686,7 +795,19 @@ public final class MetalGpu extends Gpu {
 		fragment float4 fragmentMain(Varyings in [[stage_in]], constant Uniforms& u [[buffer(1)]],
 				texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
 			float4 c = in.color;
-			if (u.misc.y > 0.5) c *= tex.sample(smp, in.uv);
+			if (u.misc.y > 0.5) {
+				if (u.offset.z > 0.5) {
+					// RGSS: four samples on a rotated grid inside the pixel, each kept on the atlas tile the
+					// pixel's centre is on, so a pixel spanning many texels cannot reach a neighbouring tile.
+					float2 dx = dfdx(in.uv), dy = dfdy(in.uv), edge = 0.5 / float2(tex.get_width(), tex.get_height());
+					float tile = u.offset.w > 0.0 ? u.offset.w : 1.0 / 16.0;
+					float2 lo = floor(in.uv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
+					c *= 0.25 * (tex.sample(smp, clamp(in.uv + dx * 0.125 + dy * 0.375, lo, hi)) + tex.sample(smp, clamp(in.uv - dx * 0.375 + dy * 0.125, lo, hi))
+						+ tex.sample(smp, clamp(in.uv + dx * 0.375 - dy * 0.125, lo, hi)) + tex.sample(smp, clamp(in.uv - dx * 0.125 - dy * 0.375, lo, hi)));
+				} else {
+					c *= tex.sample(smp, in.uv);
+				}
+			}
 			if (c.a <= u.misc.x) discard_fragment();
 			float mode = u.fog.w;
 			if (mode > 0.5) {
@@ -696,6 +817,71 @@ public final class MetalGpu extends Gpu {
 				c.rgb = mix(u.fogColor.rgb, c.rgb, saturate(f));
 			}
 			return c;
+		}
+
+		struct PostVaryings { float4 position [[position]]; float2 uv; };
+
+		vertex PostVaryings postVertex(uint id [[vertex_id]]) {
+			float2 p = float2((id << 1) & 2, id & 2);
+			PostVaryings out;
+			out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+			out.uv = float2(p.x, 1.0 - p.y);
+			return out;
+		}
+
+		static float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+		static float3 fxaa(texture2d<float> src, sampler s, float2 at, float2 r) {
+			float3 nw = src.sample(s, at + float2(-1.0, -1.0) * r).rgb, ne = src.sample(s, at + float2(1.0, -1.0) * r).rgb;
+			float3 sw = src.sample(s, at + float2(-1.0, 1.0) * r).rgb, se = src.sample(s, at + float2(1.0, 1.0) * r).rgb;
+			float3 m = src.sample(s, at).rgb;
+			float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se), lm = luma(m);
+			float lo = min(lm, min(min(lnw, lne), min(lsw, lse))), hi = max(lm, max(max(lnw, lne), max(lsw, lse)));
+			float2 dir = float2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+			float reduce = max((lnw + lne + lsw + lse) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
+			dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0) * r;
+			float3 a = 0.5 * (src.sample(s, at + dir * (1.0 / 3.0 - 0.5)).rgb + src.sample(s, at + dir * (2.0 / 3.0 - 0.5)).rgb);
+			float3 b = a * 0.5 + 0.25 * (src.sample(s, at - dir * 0.5).rgb + src.sample(s, at + dir * 0.5).rgb);
+			float lb = luma(b);
+			return lb < lo || lb > hi ? a : b;
+		}
+
+		static float4 weights(float t) {
+			float t2 = t * t, t3 = t2 * t;
+			return float4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+		}
+
+		// The world target into the drawable: nearest, bilinear (box-averaged when shrinking), bicubic, or FXAA.
+		fragment float4 postFragment(PostVaryings in [[stage_in]], texture2d<float> src [[texture(0)]],
+				sampler s [[sampler(0)]], constant float4& p [[buffer(0)]]) {
+			int2 isize = int2(src.get_width(), src.get_height());
+			float2 size = float2(isize), r = 1.0 / size;
+			float3 c = float3(0.0);
+			if (p.y > 0.5) {
+				c = fxaa(src, s, in.uv, r);
+			} else if (p.x < 0.5) {
+				c = src.read(uint2(clamp(int2(in.uv * size), int2(0), isize - 1))).rgb;
+			} else if (p.x < 1.5) {
+				float2 footprint = size * p.zw;
+				int k = int(clamp(ceil(max(footprint.x, footprint.y)), 1.0, 4.0));
+				for (int j = 0; j < k; j++) {
+					for (int i = 0; i < k; i++) {
+						c += src.sample(s, in.uv + ((float2(i, j) + 0.5) / float(k) - 0.5) * footprint * r).rgb;
+					}
+				}
+				c /= float(k * k);
+			} else {
+				float2 at = in.uv * size - 0.5, f = fract(at);
+				int2 base = int2(floor(at));
+				float4 wx = weights(f.x), wy = weights(f.y);
+				for (int j = 0; j < 4; j++) {
+					for (int i = 0; i < 4; i++) {
+						c += src.read(uint2(clamp(base + int2(i - 1, j - 1), int2(0), isize - 1))).rgb * wx[i] * wy[j];
+					}
+				}
+				c = saturate(c);
+			}
+			return float4(c, 1.0);
 		}
 		""";
 }
