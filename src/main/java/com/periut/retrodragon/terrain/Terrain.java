@@ -1,0 +1,179 @@
+package com.periut.retrodragon.terrain;
+
+import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
+import java.util.Map;
+import java.util.TreeMap;
+
+import com.periut.retrodragon.gl.Gl;
+import com.periut.retrodragon.gpu.Gpu;
+
+import net.minecraft.client.render.chunk.ChunkBuilder;
+import org.lwjgl.BufferUtils;
+
+/**
+ * Where meshed sections live on the GPU: one vertex buffer for all of them, so a layer of the
+ * world is a single multi-draw. Each section with geometry also holds a slot, which is the index
+ * its vertices carry to find the section's camera-relative origin.
+ */
+public final class Terrain {
+	/** A section's place in the arena. Lives on its ChunkBuilder (see ChunkBuilderMixin). */
+	public static final class Mesh {
+		int slot = -1;
+		final int[] first = new int[2], quads = new int[2];
+	}
+
+	/** What ChunkBuilderMixin adds to every ChunkBuilder. */
+	public interface Section {
+		Mesh retrodragon$mesh();
+
+		/** Meshed at least once since it last moved, so a change to it is a change the player can see. */
+		boolean retrodragon$built();
+
+		/** Sends the section to the background mesher; false if it is already there. */
+		boolean retrodragon$queue();
+
+		void retrodragon$meshNow();
+
+		void retrodragon$apply(Mesher.Result result);
+	}
+
+	/** Frames a freed range sits out before reuse, so no frame still on its way to the GPU reads it rewritten. */
+	private static final int QUARANTINE = 4;
+	private static final int MAX_SLOTS = 65536;
+
+	private static long buffer;
+	private static int capacity;                                           // in vertices
+	private static final TreeMap<Integer, Integer> FREE = new TreeMap<>();   // first vertex -> length
+	private static final ArrayDeque<int[]> RETIRED = new ArrayDeque<>();     // first, length, frame
+	private static final ArrayDeque<Integer> FREE_SLOTS = new ArrayDeque<>();
+	private static int slots, frame;
+
+	private static int[] drawQuads = new int[4096], drawFirst = new int[4096];
+	private static int lastDraws;
+	private static float lastDaylight;
+	private static FloatBuffer offsets = BufferUtils.createFloatBuffer(4096 * 4);
+
+	private Terrain() {
+	}
+
+	/** Replaces one layer of a section's mesh; null or empty clears it. */
+	public static void upload(Mesh mesh, int layer, ByteBuffer vertices) {
+		if (mesh.quads[layer] > 0) {
+			RETIRED.add(new int[] { mesh.first[layer], mesh.quads[layer] * 4, frame });
+			mesh.quads[layer] = 0;
+		}
+		int count = vertices == null ? 0 : vertices.remaining() / Gpu.TERRAIN_VERTEX;
+		if (count > 0 && mesh.slot < 0) {
+			mesh.slot = FREE_SLOTS.isEmpty() ? slots < MAX_SLOTS ? slots++ : -1 : FREE_SLOTS.pop();
+		}
+		if (count == 0 || mesh.slot < 0) {
+			releaseSlot(mesh);
+			return;
+		}
+		for (int at = 0; at < count; at++) {   // stamp the slot into every vertex
+			vertices.putShort(vertices.position() + at * Gpu.TERRAIN_VERTEX + 6, (short) mesh.slot);
+		}
+		int first = allocate(count);
+		Gpu.I.bufUpload(buffer, (long) first * Gpu.TERRAIN_VERTEX, vertices);
+		mesh.first[layer] = first;
+		mesh.quads[layer] = count / 4;
+	}
+
+	public static void free(Mesh mesh) {
+		upload(mesh, 0, null);
+		upload(mesh, 1, null);
+	}
+
+	private static void releaseSlot(Mesh mesh) {
+		if (mesh.slot >= 0 && mesh.quads[0] == 0 && mesh.quads[1] == 0) {
+			FREE_SLOTS.push(mesh.slot);
+			mesh.slot = -1;
+		}
+	}
+
+	private static int allocate(int count) {
+		for (Map.Entry<Integer, Integer> range : FREE.entrySet()) {
+			if (range.getValue() >= count) {
+				int first = range.getKey(), length = range.getValue();
+				FREE.remove(first);
+				if (length > count) {
+					FREE.put(first + count, length - count);
+				}
+				return first;
+			}
+		}
+		int grown = Math.max(Math.max(capacity * 2, 1 << 18), capacity + count);
+		long bigger = Gpu.I.bufCreate((long) grown * Gpu.TERRAIN_VERTEX);
+		if (buffer != 0L) {
+			Gpu.I.bufCopy(buffer, bigger, (long) capacity * Gpu.TERRAIN_VERTEX);
+			Gpu.I.bufDelete(buffer);
+		}
+		release(capacity, grown - capacity);
+		buffer = bigger;
+		capacity = grown;
+		return allocate(count);
+	}
+
+	private static void release(int first, int length) {
+		Map.Entry<Integer, Integer> before = FREE.floorEntry(first), after = FREE.ceilingEntry(first);
+		if (before != null && before.getKey() + before.getValue() == first) {
+			first = before.getKey();
+			length += before.getValue();
+		}
+		if (after != null && first + length == after.getKey()) {
+			length += FREE.remove(after.getKey());
+		}
+		FREE.put(first, length);
+	}
+
+	/** Once a frame: ranges freed long enough ago become reusable. */
+	public static void endFrame() {
+		frame++;
+		while (!RETIRED.isEmpty() && frame - RETIRED.peek()[2] >= QUARANTINE) {
+			int[] range = RETIRED.poll();
+			release(range[0], range[1]);
+		}
+	}
+
+	/** Draws {@code layer} of every visible section in {@code sections[from, to)}. */
+	public static int draw(ChunkBuilder[] sections, int from, int to, int layer, double cameraX, double cameraY,
+			double cameraZ, float daylight) {
+		if (to - from > drawQuads.length) {
+			drawQuads = new int[to - from];
+			drawFirst = new int[to - from];
+		}
+		if (slots * 4 > offsets.capacity()) {
+			offsets = BufferUtils.createFloatBuffer(Integer.highestOneBit(slots) * 8);
+		}
+		offsets.clear();
+		int draws = 0;
+		for (int i = from; i < to; i++) {
+			ChunkBuilder section = sections[i];
+			if (section.renderLayerEmpty[layer] || !section.inFrustum) {
+				continue;
+			}
+			Mesh mesh = ((Section) section).retrodragon$mesh();
+			if (mesh.quads[layer] == 0) {
+				continue;
+			}
+			drawQuads[draws] = mesh.quads[layer];
+			drawFirst[draws++] = mesh.first[layer];
+			offsets.put(mesh.slot * 4, (float) (section.x - cameraX)).put(mesh.slot * 4 + 1, (float) (section.y - cameraY))
+				.put(mesh.slot * 4 + 2, (float) (section.z - cameraZ));
+		}
+		lastDraws = draws;
+		lastDaylight = daylight;
+		redraw();
+		return draws;
+	}
+
+	/** The last {@link #draw} again, under whatever GL state is current now. */
+	public static void redraw() {
+		if (lastDraws > 0) {
+			Gl.drawTerrain(buffer, drawQuads, drawFirst, lastDraws, offsets.limit(Math.max(slots, 1) * 4).position(0),
+				lastDaylight);
+		}
+	}
+}

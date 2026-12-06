@@ -1,7 +1,8 @@
 package com.periut.retrodragon.window;
 
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * JVM main class for macOS: claims thread 0 for SDL3 and runs Knot beside it.
@@ -28,7 +29,7 @@ public final class MacBootstrap {
 	public static void main(String[] args) throws Exception {
 		System.setProperty("java.awt.headless", "true");
 
-		Queue<Runnable> queue = new ConcurrentLinkedQueue<>();
+		BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
 		System.getProperties().put(MainThread.QUEUE_KEY, queue);
 
 		// Thread 0 runs work written by mod code, so it has to advertise mod code's classloader. See
@@ -124,52 +125,33 @@ public final class MacBootstrap {
 	}
 
 	/**
-	 * Thread 0's whole life. Parks on the queue rather than spinning: SDL work arrives a couple of
-	 * times a frame at most, and a busy-wait here would burn a core doing nothing.
+	 * Thread 0's whole life: run what {@link MainThread} sends the moment it arrives, and pump the
+	 * window system in between. Waiting on the queue rather than sleeping means a caller blocked in
+	 * {@link MainThread#run} is never kept waiting on a timer.
 	 */
-	private static void drain(Thread knot) {
-		Queue<Runnable> queue = queue();
+	private static void drain(Thread knot) throws InterruptedException {
+		BlockingQueue<Runnable> queue = queue();
 		while (true) {
-			Runnable task = queue.poll();
+			Runnable task = queue.poll(1, TimeUnit.MILLISECONDS);
+			if (task == null) {
+				task = (Runnable) System.getProperties().get(MainThread.IDLE_KEY);
+			}
 			if (task != null) {
 				try {
 					task.run();
 				} catch (Throwable t) {
-					// A failed task already reported to its caller through MainThread.run;
-					// thread 0 must survive it or every later SDL call hangs forever.
-					t.printStackTrace();
-				}
-				continue;
-			}
-			// Nothing queued: service the platform event loop so the window stays responsive even
-			// when the game thread is busy or shutting down.
-			Runnable idle = (Runnable) System.getProperties().get(MainThread.IDLE_KEY);
-			if (idle != null) {
-				try {
-					idle.run();
-				} catch (Throwable t) {
 					t.printStackTrace();
 				}
 			}
-
-			// The launching thread finishes as soon as it has spawned the game, so quitting on it
-			// would kill the pump mid-startup. Follow the game thread once it exists.
 			Thread game = (Thread) System.getProperties().get(HeadlessLaunch.GAME_THREAD_KEY);
-			Thread alive = game != null ? game : knot;
-			if (!alive.isAlive() && queue.isEmpty()) {
-				return;
-			}
-			try {
-				Thread.sleep(1);
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
+			if (!(game != null ? game : knot).isAlive() && queue.isEmpty()) {
 				return;
 			}
 		}
 	}
 
 	@SuppressWarnings("unchecked")
-	private static Queue<Runnable> queue() {
-		return (Queue<Runnable>) System.getProperties().get(MainThread.QUEUE_KEY);
+	private static BlockingQueue<Runnable> queue() {
+		return (BlockingQueue<Runnable>) System.getProperties().get(MainThread.QUEUE_KEY);
 	}
 }

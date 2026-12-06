@@ -51,21 +51,8 @@ public final class HeadlessLaunch {
 			minecraft.setStartupServer(a.get("server"), intOr(a.get("port"), 25565));
 		}
 
-		// RetroCenter: a child instance reuses the hub's authenticated session (retroauth
-		// re-derives its auth state from the raw sessionId string) and autoconnects to its
-		// assigned server, exactly as MinecraftAppletMixin.init does on the applet path.
-		com.periut.retrodragon.retrocenter.bridge.ChildConfig childConfig =
-				com.periut.retrodragon.retrocenter.bridge.HubBridge.childConfig();
-		if (com.periut.retrodragon.retrocenter.RetroCenter.isChildInstance() && childConfig != null) {
-			minecraft.session = new Session(childConfig.username, childConfig.sessionId);
-			minecraft.setStartupServer(childConfig.host, childConfig.port);
-			System.out.println("[RetroCenter] child session + autoconnect configured for "
-					+ childConfig.host + ":" + childConfig.port);
-		}
-
 		// Still its own thread, exactly as the applet path did: thread 0 belongs to SDL3 and must
-        // stay free to drain MainThread work, and RetroCenter's hub/child model assumes the game
-		// loop is not the main thread.
+		// stay free to drain MainThread work.
 		Thread thread = new Thread(minecraft::run, "Minecraft main thread");
 		thread.setUncaughtExceptionHandler((t, e) -> e.printStackTrace());
 		thread.start();
@@ -111,7 +98,7 @@ public final class HeadlessLaunch {
 		// Seed the game's own cache. This is the part that actually decides the directory: whether
 		// or not loader's hook is in the picture, getRunDirectory() returns this once it is set.
 		try {
-			com.periut.retrodragon.window.mixin.lwjgl3.MinecraftAccessor.setRunDirectoryCache(gameDir);
+			com.periut.retrodragon.mixin.MinecraftAccessor.setRunDirectoryCache(gameDir);
 		} catch (Throwable t) {
 			System.err.println("[RetroDragon] could not set the game's run directory: " + t);
 		}

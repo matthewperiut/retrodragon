@@ -1,41 +1,123 @@
 package com.periut.retrodragon;
 
+import java.io.File;
+import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Properties;
+
+import com.periut.retrodragon.window.MacBootstrap;
+import com.periut.retrodragon.window.MainThread;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.entrypoint.PreLaunchEntrypoint;
+import net.fabricmc.loader.impl.FabricLoaderImpl;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Shared logging for the mod. Deliberately NOT an entrypoint.
+ * Entry point, and the one setting the mod has.
  *
- * <p>This used to implement OSL's {@code ModInitializer} for an {@code init} that called
- * {@link com.periut.retrodragon.render.RenderBackend#select()} -- which
- * {@link RetroDragonPreLaunch} had already called, because beta builds its window inside
- * {@code Minecraft.init()} and that runs BEFORE OSL's init entrypoint. The second call was a no-op
- * by construction ({@code select()} keeps its first answer), so the entrypoint bought one log line
- * at the price of a hard dependency on OSL for a mod that used nothing else from it.
- *
- * <p>RetroDragon now depends on fabric-loader and Minecraft alone. Both content APIs remain
- * optional and are still detected at runtime; RetroAPI brings OSL in on its own account.
+ * <p>{@code retrodragon.backend} -- a JVM property, or {@code backend=} in
+ * {@code config/retrodragon.properties} -- chooses the renderer: {@code auto} (Metal on macOS,
+ * OpenGL elsewhere), {@code metal}, {@code opengl}, or {@code legacy} for the game's own
+ * fixed-function renderer on an OpenGL 2.1 context.
  */
-public class RetroDragon {
-
+public final class RetroDragon implements PreLaunchEntrypoint {
 	public static final Logger LOGGER = LogManager.getLogger("RetroDragon");
 
-	/** {@code -Dretroperf.verbose=true} brings back the routine per-domain info lines. */
-	public static final boolean VERBOSE = Boolean.getBoolean("retroperf.verbose");
+	/** True once it is settled that the game talks to the driver itself. */
+	public static volatile boolean legacy;
+	/** True once LWJGL's GL classes have been pointed at the renderer, after which legacy is off the table. */
+	public static volatile boolean glRewritten;
 
-	/**
-	 * Routine progress chatter -- which atlas was found, which subsystem came up, what a frame looks
-	 * like. Silent unless {@code -Dretroperf.verbose=true}.
-	 *
-	 * <p>Startup, shutdown and anything that went wrong log through {@link #LOGGER} directly and are
-	 * never suppressed: a log that says nothing about a failure is worse than a noisy one.
-	 */
-	public static void detail(String message, Object... args) {
-		if (VERBOSE) {
-			LOGGER.info(message, args);
+	private static String backend;
+
+	public static synchronized String backend() {
+		if (backend == null) {
+			String value = System.getProperty("retrodragon.backend");
+			Path file = FabricLoader.getInstance().getConfigDir().resolve("retrodragon.properties");
+			if (value == null && Files.isRegularFile(file)) {
+				Properties properties = new Properties();
+				try (var in = Files.newInputStream(file)) {
+					properties.load(in);
+				} catch (Exception e) {
+					LOGGER.warn("could not read {}: {}", file, e.toString());
+				}
+				value = properties.getProperty("backend");
+			}
+			backend = value == null ? "auto" : value.trim().toLowerCase();
+		}
+		return backend;
+	}
+
+	@Override
+	public void onPreLaunch() {
+		legacy = backend().equals("legacy");
+		if (System.getProperty("os.name", "").toLowerCase().contains("mac") && !MainThread.available()) {
+			relaunchOnFirstThread();
 		}
 	}
 
-	private RetroDragon() {
+	/**
+	 * macOS only lets the process's first thread own a window, and a launcher starts the game on
+	 * some other one. So the JVM is started again with {@code -XstartOnFirstThread} and
+	 * {@link MacBootstrap} as its main class, which keeps thread 0 for the window and runs the game
+	 * beside it; this process stays behind only to pass the exit code along.
+	 *
+	 * <p>The command is rebuilt from the running JVM rather than from the original arguments:
+	 * launcher wrappers read their configuration from a stdin that is already consumed.
+	 */
+	private static void relaunchOnFirstThread() {
+		if (System.getProperty("retrowindow.relaunched") != null) {
+			throw new IllegalStateException("RetroDragon could not claim the first thread for the window");
+		}
+		try {
+			List<String> command = new ArrayList<>();
+			command.add(ProcessHandle.current().info().command().orElse(System.getProperty("java.home") + "/bin/java"));
+			command.add("-Dretrowindow.relaunched=true");
+			for (String key : new String[] { "java.library.path", "org.lwjgl.librarypath" }) {
+				if (System.getProperty(key) != null) {
+					command.add("-D" + key + "=" + System.getProperty(key));
+				}
+			}
+			for (String name : System.getProperties().stringPropertyNames()) {
+				if (name.startsWith("fabric.") && !name.equals("fabric.dli.main")) {
+					command.add("-D" + name + "=" + System.getProperty(name));
+				}
+			}
+			for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+				if (!argument.equals("-XstartOnFirstThread")) {
+					command.add(argument);
+				}
+			}
+			command.add("-XstartOnFirstThread");
+			// The mod's own jar is appended so the system class loader can find MacBootstrap. Appended,
+			// not prepended: loom matches its dev mod groups against exact classpath entries.
+			command.add("-cp");
+			command.add(System.getProperty("java.class.path") + File.pathSeparator + new File(
+				MacBootstrap.class.getProtectionDomain().getCodeSource().getLocation().toURI()).getAbsolutePath());
+			command.add(MacBootstrap.class.getName());
+			// Loader has already appended "/Fabric" to --versionType; a second loader would do it again.
+			List<String> arguments = new ArrayList<>(Arrays.asList(FabricLoaderImpl.INSTANCE.getLaunchArguments(false)));
+			int flag = arguments.indexOf("--versionType");
+			if (flag >= 0 && flag + 1 < arguments.size()) {
+				String value = arguments.get(flag + 1);
+				if (value.equals("Fabric")) {
+					arguments.subList(flag, flag + 2).clear();
+				} else if (value.endsWith("/Fabric")) {
+					arguments.set(flag + 1, value.substring(0, value.length() - "/Fabric".length()));
+				}
+			}
+			command.addAll(arguments);
+			Process child = new ProcessBuilder(command).inheritIO().start();
+			Runtime.getRuntime().addShutdownHook(new Thread(child::destroy));
+			System.exit(child.waitFor());
+		} catch (Exception e) {
+			throw new IllegalStateException("RetroDragon could not relaunch the game on the first thread", e);
+		}
 	}
 }

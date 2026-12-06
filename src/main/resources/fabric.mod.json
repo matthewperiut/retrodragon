@@ -3,7 +3,7 @@
 	"id": "retrodragon",
 	"version": "${version}",
 	"name": "RetroDragon",
-	"description": "Rebuilds Minecraft Beta 1.7.3's client stack: SDL3 windowing, input and context in place of LWJGL 2, a faster rendering backend with a choice of WebGPU (Dawn) path or OGL 4.6 to 2.1 depending on compatability, and native window/titlebar theming.",
+	"description": "A new renderer and window for Minecraft Beta 1.7.3: Metal on macOS and OpenGL 3.3+ everywhere else, with terrain meshed off the render thread and an SDL3 window in place of LWJGL 2's.",
 	"authors": [
 		"Slainlight"
 	],
@@ -16,16 +16,11 @@
 	"accessWidener": "retrodragon.accessWidener",
 	"entrypoints": {
 		"preLaunch": [
-			"com.periut.retrodragon.window.RetroWindowPreLaunch",
-			"com.periut.retrodragon.RetroDragonPreLaunch"
-		],
-		"main": [
-			"com.periut.retrodragon.retrocenter.RetroCenterMain"
+			"com.periut.retrodragon.RetroDragon"
 		]
 	},
 	"mixins": [
-		"retrodragon.mixins.json",
-		"retrodragon-window.mixins.json"
+		"retrodragon.mixins.json"
 	],
 	"depends": {
 		"fabricloader": ">=0.19.3",

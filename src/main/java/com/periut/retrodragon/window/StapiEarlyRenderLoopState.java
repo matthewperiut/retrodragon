@@ -12,6 +12,8 @@ public final class StapiEarlyRenderLoopState {
     private static boolean usingEarlyRenderLoop = false;
     private static Screen earlyRenderLoopScreen = null;
     private static AtomicBoolean earlyRenderLoopDone = null;
+    /** Set once the loop has run, so StationAPI's own finish hook is called exactly once afterwards. */
+    public static boolean needsFinish;
 
     private StapiEarlyRenderLoopState() {}
 

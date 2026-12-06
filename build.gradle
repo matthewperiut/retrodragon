@@ -1,20 +1,15 @@
 plugins {
-	// java-library, not java: the LWJGL 3 modules are exposed with `api` so the BOM's
-	// constraints reach every consumer of the merged source set.
 	id 'java-library'
 	id 'net.fabricmc.fabric-loom-remap' version '1.17.13'
 	id 'ploceus' version '1.17.4'
-	// Also builds a babric variant (build/libs/<name>-babric.jar).
 	id 'com.periut.retroconvert' version "${retroconvert_version}"
-	// So `./gradlew publishToMavenLocal` puts this build's jar where a companion mod -- RetroShader,
-	// or anything else built against the shader API -- resolves it. Without it the companion can only
-	// ever compile against the last RELEASED engine, which is exactly wrong while the API is moving.
 	id 'maven-publish'
 }
 
 base {
 	archivesName = project.archives_base_name
 }
+
 version = project.version
 group = project.maven_group
 
@@ -22,51 +17,25 @@ ploceus {
 	setIntermediaryGeneration(2)
 }
 
-def lwjglVersion = project.lwjgl_version
-// Dawn (WebGPU) natives, published by jWebGPU. Decoupled from this project's version on purpose.
-ext.dawnVersion = project.findProperty('dawn_version') ?: '0.3.4'
-
-// Shared by the dependency block and by the published pom, and they must not drift: fabric-loader
-// does not unpack nested jars in a DEVELOPMENT environment, so a downstream mod's `./gradlew
-// runClient` sees none of the JiJ'd LWJGL 3 or Dawn classes. The pom has to ask gradle for the same
-// coordinates or every consumer dies in Minecraft.init with
-// NoClassDefFoundError: org/lwjgl/glfw/GLFWWindowSizeCallbackI. See "Publishing" below.
-def lwjglModules = ['lwjgl', 'lwjgl-glfw', 'lwjgl-openal', 'lwjgl-opengl', 'lwjgl-sdl']
-def lwjglNativePlatforms = ['linux', 'windows', 'macos', 'windows-arm64', 'macos-arm64', 'linux-arm64']
-def dawnPlatforms = ['linux_x64', 'mac_x64', 'mac_arm64']
-
 loom {
 	accessWidenerPath = file("src/main/resources/retrodragon.accessWidener")
 }
 
-// ---------------------------------------------------------------------------------------------
-// StationAPI compile stubs
-//
-// The four mixins under window/mixin/stapi need StationAPI TYPES to compile, and nothing else: they
-// are gated at runtime by Lwjgl3MixinPostProcessor.shouldApplyMixin and never load unless the real
-// mod is present. Paying for the real artifact to get those types costs 129 MB and ~86 seconds on a
-// cold cache -- once per CI cache lifetime, but also once per fresh clone, per developer.
-//
-// So the default build compiles against signature-only stubs in src/stapiStub. `-Pstapi=real` swaps
-// them for the genuine dependency, which is how a signature that has drifted gets caught; run it
-// after a StationAPI bump.
-//
-// The stubs are a separate source set precisely so they cannot leak: their output goes on the main
-// COMPILE classpath and nowhere else -- not the runtime classpath, not the jar. verifyNoStubsInJar
-// enforces the "not the jar" half, because a shipped stub would shadow the real StationAPI.
-def useRealStapi = (project.findProperty('stapi') ?: 'stub') == 'real'
+// LWJGL 3: SDL3 for the window, OpenGL for the GL backend, OpenAL for the game's sound. The
+// in-tree org.lwjgl.* sources are the LWJGL 2 surface beta was compiled against.
+def lwjglVersion = project.lwjgl_version
+def lwjglModules = ['lwjgl', 'lwjgl-openal', 'lwjgl-opengl', 'lwjgl-sdl']
+def lwjglNativePlatforms = ['linux', 'windows', 'macos', 'windows-arm64', 'macos-arm64', 'linux-arm64']
 
+// StationAPI is never a runtime dependency. The compat mixins under mixin/stapi compile against a
+// handful of stub classes (src/stapiStub) unless -Pstapi=real asks for the real artifact.
+def useRealStapi = (project.findProperty('stapi') ?: 'stub') == 'real'
 sourceSets {
 	stapiStub
 }
-
-// configurations.compileClasspath rather than sourceSets.main.compileClasspath: main's classpath is
-// about to have this source set's output added to it, and referring to it here would be a cycle.
-// The stubs need only Minecraft's own types (Tessellator, Timer), which come from the configuration.
 tasks.named('compileStapiStubJava') {
 	classpath = configurations.compileClasspath
 }
-
 if (!useRealStapi) {
 	sourceSets.main.compileClasspath += sourceSets.stapiStub.output
 	tasks.named('compileJava') { dependsOn tasks.named('stapiStubClasses') }
@@ -75,29 +44,20 @@ if (!useRealStapi) {
 repositories {
 	mavenLocal()
 	mavenCentral()
-	maven { url = 'https://maven.glass-launcher.net/releases/' } // biny
+	maven { url = 'https://maven.glass-launcher.net/releases/' }
 	maven { url = 'https://maven.glass-launcher.net/snapshots/' }
-	maven { url = 'https://mvn.devos.one/releases' }             // StationAPI
-	// RetroAPI. Only ever resolved by stageRapiMods -- see "content API dev runs".
+	maven { url = 'https://mvn.devos.one/releases' }
 	maven { url = 'https://matthewperiut.github.io/repository' }
 	maven { url = 'https://maven.wispforest.io' }
 	maven { url = 'https://maven.minecraftforge.net/' }
 	maven { url = 'https://jitpack.io/' }
-	// Loom >= 1.17 claims the whole org.lwjgl group for Mojang's libraries repo, which mirrors
-	// LWJGL 3.4.0 for the platforms Minecraft ships and NOT natives-linux-arm64 - so the arm64
-	// includes below stop resolving. Claiming the group for Central as well (exactly what
-	// LoomRepositoryPlugin.forceLWJGLFromMavenCentral does) puts both repos back in play.
 	exclusiveContent {
 		forRepository { mavenCentral() }
 		filter { includeGroup('org.lwjgl') }
 	}
 	exclusiveContent {
-		forRepository {
-			maven { url = 'https://api.modrinth.com/maven' }
-		}
-		filter {
-			includeGroup('maven.modrinth')
-		}
+		forRepository { maven { url = 'https://api.modrinth.com/maven' } }
+		filter { includeGroup('maven.modrinth') }
 	}
 }
 
@@ -105,268 +65,62 @@ dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-	// ORDER MATTERS, and only since ploceus 1.17. These four have to be declared BEFORE the mappings
-	// dependency: 1.17 resolves them at the moment `ploceus.mappings(...)` is evaluated, where 1.16
-	// extracted them eagerly whenever they turned up. Declared afterwards, the nests configuration is
-	// still empty when ploceus reads it, NestsProvider.provide() returns on its null dependency, and
-	// the jar is remapped with no inner classes at all -- silently, because the guard ploceus added
-	// for this ("Nests dependencies must be declared before the mappings dependency!") does not fire
-	// on this path.
-	//
-	// What that costs is not obvious from the symptom. Every class that should have been nested stays
-	// top-level in net/minecraft/unmapped/, which SPLITS PACKAGES that have to stay whole -- b1.7.3
-	// bundles argo, whose helpers then sit outside argo.jdom and lose package-private access to it,
-	// and the game dies in Minecraft.init the moment there is a stats file to parse. See the argo
-	// block in retrodragon.accessWidener, which is the workaround this ordering makes unnecessary.
+	// These must come BEFORE the mappings: ploceus reads them when ploceus.mappings() is evaluated,
+	// and with the nests missing the jar is remapped without inner classes, silently.
 	clientExceptions ploceus.raven(project.client_raven_build, 'client')
 	serverExceptions ploceus.raven(project.server_raven_build, 'server')
 	clientSignatures ploceus.sparrow(project.client_sparrow_build, 'client')
 	serverSignatures ploceus.sparrow(project.server_sparrow_build, 'server')
 	clientNests "net.glasslauncher:biny-nests:b1.7.3-client+build.${project.biny_nests_build}"
 	serverNests "net.glasslauncher:biny-nests:b1.7.3-server+build.${project.biny_nests_build}"
-
 	mappings ploceus.mappings("net.glasslauncher:biny-ornithe:b1.7.3+build.${project.biny_mappings}:mergedv2")
 
-	// DEV RUNTIME ONLY. RetroDragon itself no longer requires OSL -- its fabric.mod.json depends on
-	// fabric-loader and Minecraft alone -- but RetroAPI does (osl-entrypoints, osl-lifecycle-events,
-	// osl-networking), so runClientRapi needs it on the classpath. StationAPI needs none of it.
+	// Dev runtime only, for runClientRapi: RetroAPI needs OSL, this mod does not. OSL's block and
+	// item registries are left out because they collide with StationAPI's in runClientStapi.
 	ploceus.dependOsl(project.osl_version)
-
-	// OSL's block and item REGISTRY modules, dropped from the dev runtime.
-	//
-	// They add vanilla blocks/items to a registry of their own and lock it in Block.<clinit>, which
-	// is what station-blocks-v0 and station-items-v0 also do -- with both present the game dies
-	// before it draws a frame:
-	//
-	//   IllegalArgumentException: Slot 0 is already occupied by Block{null} when adding Block{null}
-	//     at net.ornithemc.osl.blocks.impl.VanillaBlocks.init
-	//
-	// which is what runClientStapi started doing when the OSL bundle grew these two. Nothing in this
-	// mod uses either -- nothing here uses OSL at all any more -- and they are dev-only: a real
-	// install gets OSL because RetroAPI asked for it, or not at all.
 	configurations.modImplementation {
 		exclude group: 'net.ornithemc.osl-gen2', module: 'blocks'
 		exclude group: 'net.ornithemc.osl-gen2', module: 'items'
 	}
 
-	// Bundled with fabric-loader at runtime; compile-time only here.
+	// Bundled with fabric-loader at runtime.
 	compileOnly 'io.github.llamalad7:mixinextras-fabric:0.4.1'
 
-	// ---------------------------------------------------------------------------------------
-	// LWJGL 3. The in-tree org.lwjgl.* sources are an LWJGL 2 API surface implemented on top of
-	// LWJGL 3 (SDL3 by default, GLFW as fallback), so LWJGL 3 is both a compile and a runtime
-	// dependency and every native has to be nested (JiJ) for a production install.
-	// ---------------------------------------------------------------------------------------
 	api platform("org.lwjgl:lwjgl-bom:${lwjglVersion}")
 	include platform("org.lwjgl:lwjgl-bom:${lwjglVersion}")
-
-	lwjglNativePlatforms.each { platform ->
-		lwjglModules.each { module ->
+	lwjglModules.each { module ->
+		include api("org.lwjgl:${module}:${lwjglVersion}")
+		lwjglNativePlatforms.each { platform ->
 			include runtimeOnly("org.lwjgl:${module}::natives-${platform}")
 		}
 	}
 
-	// lwjgl-sdl is SDL3: the replacement for GLFW as window/context/input backend. Verified to give
-	// a GL 4.6 COMPATIBILITY context (which beta's fixed-function rendering requires) plus the
-	// native Wayland/Metal/Win32/Xlib handles a WebGPU surface is created from.
-	lwjglModules.each { module ->
-		include api("org.lwjgl:${module}:${lwjglVersion}")
-	}
-
-	// ---------------------------------------------------------------------------------------
-	// StationAPI: COMPILE ONLY. It is deliberately absent from every runtime classpath.
-	//
-	// RetroDragon is a rendering mod and has to work with either content API, both, or neither --
-	// so it must not LOAD one. What it does carry is compat: the four mixins under
-	// window/mixin/stapi that graft StationAPI's reload screen onto the SDL3 window, applied at
-	// runtime only when `stationapi` is really present (Lwjgl3MixinPostProcessor.shouldApplyMixin).
-	// Those four @Overwrite and @Shadow StationAPI's own types, so they need it on the COMPILE
-	// classpath and nowhere else. `./gradlew runClient` therefore starts a game with no content
-	// API in it at all.
-	//
-	// To run WITH one: ./gradlew runClientStapi or ./gradlew runClientRapi. Each fetches the mod
-	// when the run task executes and installs it for that run only -- see "content API dev runs".
-	// Stubs by default, the real artifact behind -Pstapi=real. See src/stapiStub and
-	// "StationAPI compile stubs" below.
 	if (useRealStapi) {
 		modCompileOnly(retroconvert.localize("net.modificationstation:StationAPI:${project.stationapi_version}"))
 	}
-	// The stub output is attached to main's compileClasspath below, NOT via compileOnly: compileOnly
-	// feeds configurations.compileClasspath, which is what the stubs themselves compile against, and
-	// that is a cycle.
-	// Ornithe's b1.7.3 library list pins guava 17, but StationAPI (built against
-	// babric's modern runtime) needs guava >= 21; b1.7.3 itself doesn't use guava. Compile scope
-	// because the stapi compat mixins use it too; it is what runClientStapi needs at runtime.
+	// What StationAPI expects and Ornithe's b1.7.3 library list does not provide; needed by runClientStapi.
 	implementation 'com.google.guava:guava:33.4.8-jre'
-	// Also absent from the ornithe b1.7.3 runtime but expected by StationAPI.
 	runtimeOnly 'org.apache.commons:commons-lang3:3.14.0'
-
-	// ---------------------------------------------------------------------------------------
-	// WebGPU via Dawn. com.periut.retrodragon.gpu owns every FFM call; com.periut.webgpu is the
-	// jextract output. WebGPUNatives extracts native/dawn/<lib> from the classpath, so these
-	// platform jars must be BOTH on the dev runtime classpath AND nested in the shipped jar --
-	// loom's `include` does not follow transitives and these are plain libraries, not mods.
-	//
-	// windows_x64 is deliberately NOT in this list, and adding it back would ship 5.5 MB of
-	// unreachable code. jWebGPU's Windows native exports no wgpu* symbol, so SymbolLookup cannot
-	// bind a single call against it -- Windows is served by downloadWindowsDawn below instead.
-	// See gradle.properties (dawn_windows_tag) and WebGPUNatives.resourcePath().
-	// ---------------------------------------------------------------------------------------
-	dawnPlatforms.each { platform ->
-		include runtimeOnly("com.github.xpenatan.jWebGPU:webgpu-desktop-jni-dawn_${platform}:${dawnVersion}")
-	}
 }
 
-// Every Dawn jar drags in com.github.xpenatan.jParser:runtime-desktop-jni_*, whose natives sit at
-// the JAR ROOT (libruntime64.so, runtime64.dll, ...). Nothing here loads them and root-level
-// natives are exactly what collides once several jars are merged or nested.
-configurations.configureEach {
-	exclude group: 'com.github.xpenatan.jParser'
-}
-
-// LWJGL 2 (group org.lwjgl.lwjgl) must not be on the runtime OR compile classpath -- the in-tree
-// org.lwjgl.* sources supply that API themselves. It must stay on minecraftCompileLibraries
-// though: Condor (Ploceus LVT generator) needs to resolve org.lwjgl.* referenced by vanilla
-// b1.7.3, so this is deliberately NOT a blanket configurations.configureEach exclude.
+// LWJGL 2 stays off the compile and runtime classpaths (the in-tree org.lwjgl.* replaces it) but
+// on minecraftCompileLibraries, where ploceus needs it to resolve what vanilla references.
 configurations.matching {
 	it.name.toLowerCase().contains('runtime') || it.name == 'compileClasspath'
 }.configureEach {
 	exclude group: 'org.lwjgl.lwjgl'
 }
 
-// ---------------------------------------------------------------------------------------------
-// Windows Dawn native: webgpu_dawn.dll.
-//
-// Fetched rather than vendored so no multi-MB binary lands in git history, and pinned + checksummed
-// because it is a network download that gets System.load()ed into the game's process. A checksum
-// mismatch fails the build; it is never a warning.
-//
-// The URL is a property so that moving between sources is a gradle.properties edit rather than a
-// build change -- see dawn_windows_url there for which source is in use and why. Both shapes are
-// handled: a .zip has webgpu_dawn.dll extracted out of it, a bare .dll is taken as-is.
-//
-// The download is cached under the GRADLE USER HOME, not build/, so `clean` does not force a
-// re-fetch -- once per machine per tag. It runs on every platform, because the shipped jar carries
-// every platform's native regardless of which one built it.
-// ---------------------------------------------------------------------------------------------
-def dawnWindowsTag = project.dawn_windows_tag
-def dawnWindowsSha256 = project.dawn_windows_sha256
-def dawnWindowsUrl = project.dawn_windows_url
-def dawnWindowsZip = new File(gradle.gradleUserHomeDir,
-	"caches/retrodragon-dawn/${dawnWindowsTag}/" + dawnWindowsUrl.substring(dawnWindowsUrl.lastIndexOf('/') + 1))
-// Staged with the classpath-relative layout WebGPUNatives looks for, so processResources can copy
-// the directory wholesale and the resource lands at native/dawn/webgpu_dawn.dll.
-def dawnWindowsStage = layout.buildDirectory.dir('dawn-windows')
-
-def sha256Of = { File file ->
-	def digest = java.security.MessageDigest.getInstance('SHA-256')
-	file.withInputStream { stream ->
-		byte[] buffer = new byte[1 << 16]
-		int read
-		while ((read = stream.read(buffer)) != -1) {
-			digest.update(buffer, 0, read)
-		}
-	}
-	return digest.digest().encodeHex().toString()
-}
-
-tasks.register('downloadWindowsDawn') {
-	group = 'build setup'
-	description = "Fetches and verifies webgpu_dawn.dll (${dawnWindowsTag}) for Windows."
-	// Declared so Gradle can skip the whole task once the DLL is staged, and re-run it if the
-	// pinned tag, URL or checksum in gradle.properties changes.
-	inputs.property 'tag', dawnWindowsTag
-	inputs.property 'sha256', dawnWindowsSha256
-	inputs.property 'url', dawnWindowsUrl
-	outputs.file dawnWindowsStage.map { it.file('native/dawn/webgpu_dawn.dll') }
-	outputs.cacheIf { true }
-
-	doLast {
-		String url = dawnWindowsUrl
-
-		// A cached download whose checksum no longer matches is a corrupt or tampered cache entry, not a
-		// reason to reuse it -- drop it and fetch again.
-		if (dawnWindowsZip.isFile() && sha256Of(dawnWindowsZip) != dawnWindowsSha256) {
-			logger.lifecycle("Cached ${dawnWindowsZip.name} failed its checksum; re-downloading.")
-			dawnWindowsZip.delete()
-		}
-
-		if (!dawnWindowsZip.isFile()) {
-			if (gradle.startParameter.offline) {
-				throw new GradleException("Cannot fetch the Windows Dawn native in --offline mode "
-					+ "and it is not cached at ${dawnWindowsZip}. Run once online, or drop the zip "
-					+ "there by hand.")
-			}
-			dawnWindowsZip.parentFile.mkdirs()
-			logger.lifecycle("Downloading ${url}")
-			// Via a .part file then rename: a download interrupted halfway must not leave something
-			// at the cache path that looks complete to the next build.
-			File part = new File(dawnWindowsZip.parentFile, "${dawnWindowsZip.name}.part")
-			part.delete()
-			new URI(url).toURL().withInputStream { input ->
-				part.withOutputStream { output -> output << input }
-			}
-			if (!part.renameTo(dawnWindowsZip)) {
-				// A concurrent build may have won the race and put the real file there already.
-				part.delete()
-				if (!dawnWindowsZip.isFile()) {
-					throw new GradleException("Could not move ${part} into place at ${dawnWindowsZip}")
-				}
-			}
-		}
-
-		String actual = sha256Of(dawnWindowsZip)
-		if (actual != dawnWindowsSha256) {
-			// Deleted before failing, so a retry re-downloads rather than re-failing on the same bad
-			// bytes. A genuine upstream change (a republished tag) lands here too -- in which case
-			// verify the new binary and update dawn_windows_sha256 deliberately.
-			dawnWindowsZip.delete()
-			throw new GradleException("Checksum mismatch for ${dawnWindowsZip.name}\n"
-				+ "  expected ${dawnWindowsSha256}\n  actual   ${actual}\n"
-				+ "Refusing to stage a native that does not match the pin in gradle.properties.")
-		}
-
-		File target = dawnWindowsStage.get().file('native/dawn/webgpu_dawn.dll').asFile
-		target.parentFile.mkdirs()
-		if (dawnWindowsZip.name.endsWith('.zip')) {
-			new java.util.zip.ZipFile(dawnWindowsZip).withCloseable { zip ->
-				def entry = zip.entries().find { !it.directory && it.name.endsWith('webgpu_dawn.dll') }
-				if (entry == null) {
-					throw new GradleException("No webgpu_dawn.dll inside ${dawnWindowsZip}")
-				}
-				zip.getInputStream(entry).withCloseable { input ->
-					target.withOutputStream { output -> output << input }
-				}
-			}
-		} else {
-			// A bare .dll asset, which is what natives/dawn-windows/build.ps1 publishes.
-			java.nio.file.Files.copy(dawnWindowsZip.toPath(), target.toPath(),
-				java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-		}
-		logger.lifecycle("Staged webgpu_dawn.dll (${target.length()} bytes) for Windows.")
-	}
-}
-
 processResources {
 	inputs.property 'version', version
-
 	filesMatching('fabric.mod.json') {
 		expand 'version': version
 	}
-
-	// Copied in as a resource rather than nested as a jar, because unlike the jWebGPU artifacts this
-	// is a bare DLL and not a maven module. It lands at native/dawn/webgpu_dawn.dll on the dev
-	// runtime classpath and in the shipped jar alike, which is all WebGPUNatives asks for.
-	dependsOn tasks.named('downloadWindowsDawn')
-	from(dawnWindowsStage)
 }
 
 tasks.withType(JavaCompile).configureEach {
 	it.options.encoding = 'UTF-8'
-	// 25, not 21: the gpu package's public API is FFM-based (java.lang.foreign), final only from 22.
 	it.options.release = 25
-	// The 497 machine-generated jextract files in com.periut.webgpu produce >1100 [restricted]
-	// warnings; without this any future -Xlint on the hand-written code is buried under them.
 	it.options.compilerArgs << '-nowarn'
 }
 
@@ -377,433 +131,66 @@ java {
 	withSourcesJar()
 }
 
-// The LWJGL-2-derived org.lwjgl.* sources are LGPL-2.1 / BSD; both licence texts ship in the jar.
 tasks.withType(Jar).configureEach {
-	from("LICENSE") {
-		rename { "${it}_${project.archives_base_name}" }
-	}
-	from("LICENSE.LGPL") {
-		rename { "${it}_${project.archives_base_name}" }
-	}
+	from('LICENSE') { rename { "${it}_${project.archives_base_name}" } }
+	from('LICENSE.LGPL') { rename { "${it}_${project.archives_base_name}" } }
 }
 
-// ---------------------------------------------------------------------------------------------
-// RetroCenter childshim.
-//
-// RetroDragon minus org/lwjgl/** and the bundled natives: what an in-process CHILD instance loads
-// as a mod. The child's classloader shares org.lwjgl with the hub (one window, one set of JNI
-// natives -- a native can bind to only one classloader per JVM), so the child's copy of this mod
-// must not carry its own. See ChildClassLoader / InProcessChildLauncher.
-// ---------------------------------------------------------------------------------------------
-tasks.register('childShimJar', Jar) {
-	dependsOn tasks.named('classes'), tasks.named('processResources')
-	from sourceSets.main.output
-	exclude 'org/lwjgl/**'
-	exclude 'natives/**'
-	// native/** (singular) is the Dawn layout: on Windows webgpu_dawn.dll is a plain RESOURCE in the
-	// main jar rather than a nested jar, so addNestedDependencies=false on the remap does not keep it
-	// out of the shim the way it does for the jWebGPU artifacts. Without this the child would carry
-	// its own 26 MB copy of the very library it must share with the hub.
-	exclude 'native/**'
-	// The bridge MUST resolve to the hub's single copy via parent delegation -- a child-local copy
-	// would have its own (empty) statics and the window handoff would deadlock on first use.
-	exclude 'com/periut/retrodragon/retrocenter/bridge/**'
-	// Same rule as org/lwjgl/**, for the same reason: WebGPUNatives does System.load(Dawn), and a
-	// JNI/FFM native library can be loaded by exactly ONE classloader per JVM. A child booted with
-	// -Dretroperf.backend=webgpu would otherwise define its own copy of these classes and die with
-	// "Native library ... already loaded in another classloader". Left out of the shim, the child's
-	// Knot finds no class resource for them and falls through to the hub's single copy (see
-	// ChildClassLoader.loadClass / the patched KnotClassDelegate parent fallback).
-	exclude 'com/periut/webgpu/**'
-	exclude 'com/periut/retrodragon/gpu/**'
-	archiveClassifier = 'childshim'
-}
-
-// The shim must match the runtime's mappings: production runs intermediary, so it gets its own
-// remap pass. Untyped wiring on purpose -- loom's task classes live in a different plugin
-// classloader, so typed named() lookups reject them.
-def childShimName = "${project.archives_base_name}-${project.version}-childshim"
-tasks.register('remapChildShimJar', net.fabricmc.loom.task.RemapJarTask) {
-	dependsOn tasks.named('childShimJar')
-	inputFile.set(layout.buildDirectory.file("libs/${childShimName}.jar"))
-	archiveClassifier.set('childshim-intermediary')
-	// No jar-in-jar: the child must NOT get its own LWJGL or its own Dawn natives, both of which
-	// are nested into the main jar and both of which are shared with the hub.
-	addNestedDependencies.set(false)
-}
-
-// ...and is embedded INSIDE the distributed jar at retrocenter/childshim.jar --
-// ServerProfiles.extractEmbeddedShim() self-extracts it at runtime, no manual install step.
-tasks.named('remapJar') {
-	dependsOn tasks.named('remapChildShimJar')
-	from(layout.buildDirectory.file("libs/${childShimName}-intermediary.jar")) {
-		into 'retrocenter'
-		rename { 'childshim.jar' }
-	}
-}
-
-// Dev runs use NAMED mappings, so point child launches straight at the un-remapped shim. The run
-// tasks depend on childShimJar (see below), so it is built and up to date before a run starts.
-// Production falls back to the embedded copy above.
-loom {
-	runs {
-		configureEach {
-			vmArg "-Dretrocenter.childShimJar=${layout.buildDirectory.get().asFile}/libs/${childShimName}.jar"
-		}
-	}
-}
-
-tasks.named('build') { dependsOn 'childShimJar', 'remapChildShimJar' }
-
-// ---------------------------------------------------------------------------------------------
-// Content API dev runs: ./gradlew runClientStapi, ./gradlew runClientRapi
-//
-// b1.7.3 has two content APIs and a rendering mod has to survive both, so both need to be one
-// command away -- without either becoming a dependency of this project.
-//
-// Each run is a normal client run plus ONE installed content API. The mod jar is fetched,
-// babric->ornithe converted if it needs it, and staged under build/contentApis/<id>; the run then
-// points Fabric Loader at that directory with -Dfabric.addMods. Loader treats it exactly as it
-// treats a jar in a mods folder, dev-time intermediary->named remap included, so what gets
-// exercised is the SHIPPED mod rather than a source dependency, and nested (JiJ) modules are
-// unpacked by loader the same way they are for a player.
-//
-// Nothing here resolves unless one of these tasks runs. `retroconvert.localize()` resolves eagerly
-// when called, so it is called from inside a lazy FileCollection instead: the download happens when
-// the staging task EXECUTES, which is to say on `runClientStapi` / `runClientRapi` and never on
-// `build`, `runClient` or a bare configuration pass.
-//
-// ONE run directory for all three configurations, so options.txt, saves/ and screenshots/ are
-// wherever they were last time regardless of which task launched the game.
-//
-// The cost is real and worth knowing: a save created under StationAPI or RetroAPI has block IDs
-// from a registry that plain `runClient` does not load, so opening it there gives back a world with
-// holes in it. That is not corruption of the save, and it comes back if the same task reopens it,
-// but the fix is to keep separate WORLDS rather than separate run directories -- which is also the
-// only version of this that survives someone launching from a normal Minecraft launcher.
-def contentApis = [
-	stapi: [
-		label : 'StationAPI',
-		// The one dependency this project no longer has at runtime.
-		coords: ["net.modificationstation:StationAPI:${project.stationapi_version}"],
-	],
-	rapi : [
-		label : 'RetroAPI',
-		// Fetched WITHOUT its transitives (localize() resolves non-transitively), which is what is
-		// wanted: retroapi's pom asks for starac -- an LWJGL 3 layer this mod replaces outright --
-		// and for OSL gen2 modules that are already on this project's runtime classpath.
-		//
-		// retrocommands is staged in the SAME run rather than getting a runClientRetrocommands of
-		// its own, because it is a RetroAPI mod: installed alone it has no API to load against. Its
-		// pom wants starac and retroapi 0.2.0; the non-transitive fetch above drops both, so it runs
-		// against whatever retroapi_version says and against this mod's in-tree starac replacement.
-		coords: ["com.periut:retroapi:${project.retroapi_version}",
-		         "com.periut:retrocommands:${project.retrocommands_version}"],
-	],
-]
-
-contentApis.each { id, spec ->
+// ./gradlew runClientStapi and runClientRapi: the plain dev client with one content API installed,
+// fetched when the task runs and staged as a mod for that run only.
+[stapi: ['StationAPI', ["net.modificationstation:StationAPI:${project.stationapi_version}"]],
+ rapi : ['RetroAPI', ["com.periut:retroapi:${project.retroapi_version}",
+                      "com.periut:retrocommands:${project.retrocommands_version}"]]].each { id, spec ->
 	def suffix = id.capitalize()
 	def stagingDir = layout.buildDirectory.dir("contentApis/${id}")
-
 	def stage = tasks.register("stage${suffix}Mods", Sync) {
 		group = 'fabric'
-		description = "Fetches ${spec.label} and stages it as an installed mod for runClient${suffix}."
-		// Task-owned directory, hence Sync: a version bump must not leave the old jar behind to be
-		// loaded alongside the new one.
+		description = "Fetches ${spec[0]} and stages it as an installed mod for runClient${suffix}."
 		into stagingDir
+		// localize() also returns the nested mods it extracted; only the umbrella jar is a mod to install.
 		from(files({
-			spec.coords.collectMany { coords ->
-				// localize() hands back the converted umbrella jar AND the nested mods it extracted
-				// for use as a compile classpath. Only the umbrella belongs in a mods directory --
-				// loader unpacks META-INF/jars itself, so staging both would offer every module
-				// twice and fail discovery on the duplicate.
+			spec[1].collectMany { coords ->
 				retroconvert.localize(coords).files.findAll { !it.parentFile.name.endsWith('-jij') }
 			}
 		}))
 	}
-
 	loom.runs.create("client${suffix}") { run ->
 		run.client()
-		run.configName = "Minecraft Client (${spec.label})"
-		// The same directory plain runClient uses; see the note above contentApis.
+		run.configName = "Minecraft Client (${spec[0]})"
 		run.runDir 'run'
 		run.vmArg "-Dfabric.addMods=${stagingDir.get().asFile}"
 	}
-
 	tasks.named("runClient${suffix}") { dependsOn stage }
 }
 
-// The -D properties a Gradle invocation forwards to the JVM it spawns.
-//
-// All four module prefixes, not just one. Filtering on "retroperf." alone silently dropped
-// -Dretrowindow.sdl=false, so choosing the GLFW window over SDL3 from the command line looked like
-// it did nothing -- the run just came up on SDL3 anyway. A flag that is quietly discarded is worse
-// than one that is rejected. The three legacy prefixes are the property KEYS the code still reads;
-// retrodragon. is here for anything added after the merge.
-//
-// A plain local closure, NOT ext.forwarded: inside a task configuration block `ext` is the TASK's
-// extra properties, so project-level ext is not visible there. A local is captured lexically and
-// resolves the same everywhere in this file.
-def forwarded = { key ->
-	String name = key.toString()
-	return name.startsWith('retroperf.') || name.startsWith('retrowindow.')
-		|| name.startsWith('retrogpu.') || name.startsWith('retrodragon.')
-		// RetroCenter's own keys (packetId, child, childShimJar) -- same reasoning as the four
-		// above: -Dretrocenter.packetId=231 on the Gradle command line has to reach the game.
-		|| name.startsWith('retrocenter.')
-		// Mixin's own switches, so -Dmixin.debug.export=true on the Gradle command line answers
-		// "did that injector actually apply" without editing a run configuration. The mixins that
-		// target a content API only load when that API does, so "no error in the log" is not the
-		// same as "applied", and the exported class is the only proof that is.
-		|| name.startsWith('mixin.')
-}
-
-// Standalone WebGPU checks. They run the renderer without the game, which is the only way to
-// exercise the surface path -- a WebGPU surface needs a window with no GL context, and beta's own
-// launch path always makes one with a context until the backend gate lifts.
-def macOs = System.getProperty('os.name', '').toLowerCase().contains('mac')
-
-tasks.register('webgpuWindow', JavaExec) {
-	group = 'verification'
-	description = 'Opens a GL-free SDL3 window and clears it through WebGPU.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.render.WebGpuWindowTest'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	if (macOs) {
-		// SDL3's Cocoa backend only comes up on the process's first thread.
-		jvmArgs '-XstartOnFirstThread'
-	}
-	// Pass -Dretroperf.* through from the Gradle invocation, so -Dretroperf.frames=60 works.
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-// -Dretroperf.* on the Gradle command line reaches the game, so a backend can be selected without
-// editing a run configuration: ./gradlew runClient -Dretroperf.backend=webgpu
+// -Dretrodragon.* given to Gradle reaches the game it launches.
 tasks.withType(JavaExec).matching { it.name.startsWith('run') }.configureEach {
-	// The -Dretrocenter.childShimJar vmArg above points every run at build/libs/...-childshim.jar,
-	// but only `build` used to produce it. A run against a clean tree therefore launched children
-	// with NO RetroDragon in them (no MinecraftStopExitMixin -> leaving the child System.exit()s the
-	// whole JVM, hub included), and a run after an edit silently reused the previous build's shim.
-	// Only childShimJar: dev runs use NAMED mappings, so the remapped variants stay on `build`.
-	dependsOn 'childShimJar'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-	// -Dretroperf.jfr=<file> records a JDK Flight Recorder profile of the run.
-	//
-	// Here rather than in a run configuration because the question it answers -- "which Java method
-	// is the frame actually in" -- is the one a frame-time number cannot answer, and the alternative
-	// is guessing. A backend comparison is exactly the case where guessing is expensive: the first
-	// three hypotheses for the WebGPU/GL gap (frames in flight, present mode, upload budget) were all
-	// wrong, and each cost a 40-second run to disprove.
-	//
-	// settings=profile rather than default: the default profile samples too sparsely to say anything
-	// about a 0.8 ms frame.
-	def jfr = System.getProperty('retroperf.jfr')
-	if (jfr) {
-		jvmArgs "-XX:StartFlightRecording=settings=profile,filename=${file(jfr).absolutePath},dumponexit=true"
-		// The default stack depth (64) truncates exactly where the answer is. A sample that bottoms
-		// out in ByteBuffer.put is useless without the frame that says WHICH copy that was, and the
-		// render path here is deep: mixin -> Tessellator -> shim -> DrawList -> buffer.
-		jvmArgs '-XX:FlightRecorderOptions=stackdepth=256'
+	systemProperties System.getProperties().findAll { key, value ->
+		key.toString().startsWith('retrodragon.') || key.toString().startsWith('mixin.')
 	}
 }
 
-// Pure-CPU self-checks. They need the Minecraft classpath only because the classes they live in
-// reference it; nothing here touches a GPU or a window, so they are always safe to run.
-['com.periut.retrodragon.shim.PipelineKey'  : 'pipelineKeyTest',
- 'com.periut.retrodragon.shim.GlShim'       : 'glShimTest',
- 'com.periut.retrodragon.shim.GlState'      : 'glStateTest',
- 'com.periut.retrodragon.render.OcclusionCuller': 'occlusionTest',
- 'com.periut.retrodragon.render.BlockAtlas'    : 'blockAtlasTest',
- 'com.periut.retrodragon.render.Mipmapper'     : 'mipmapperTest',
- 'com.periut.retrodragon.render.ArenaAllocator': 'arenaTest',
- 'com.periut.retrodragon.render.VertexSink'    : 'vertexSinkTest',
- 'com.periut.retrodragon.render.TerrainLight'  : 'terrainLightTest',
- 'com.periut.retrodragon.shim.GlCoverage'      : 'glCoverage',
- 'com.periut.retrodragon.shim.PixelStore'      : 'pixelStoreTest',
- 'com.periut.retrodragon.render.LineExpander'  : 'lineExpanderTest',
- 'com.periut.retrodragon.api.RetroSettings'    : 'retroSettingsTest',
- 'com.periut.retrodragon.render.FramePacing'   : 'framePacingTest'].each { mainName, taskName ->
-	tasks.register(taskName, JavaExec) {
-		group = 'verification'
-		description = "Self-check for ${mainName.tokenize('.').last()}."
-		classpath = sourceSets.main.runtimeClasspath
-		mainClass = mainName
-	}
-}
-
-// Static invariant: no raw GLFW call may consume Display.getHandle().
-//
-// On the DEFAULT backend that handle is an SDL_Window* and GLFW is never initialized, so every
-// org.lwjgl.glfw entry point silently early-returns on _GLFW_REQUIRE_INIT -- no exception, no error
-// callback, just a feature that does nothing. That is exactly how the StationAPI early loading
-// screen (glfwSwapBuffers/glfwWindowShouldClose) and clipboard copy/paste (glfwGet/SetClipboardString)
-// were broken. Both now go through Display, which branches per backend. This is checked against the
-// COMPILED classes rather than the sources because the game must not be launched to verify it, and a
-// constant-pool scan cannot be fooled by a comment or a wildcard import.
-tasks.register('noRawGlfwCheck') {
-	group = 'verification'
-	description = 'Asserts the backend-agnostic window callers carry no org.lwjgl.glfw reference.'
-	dependsOn tasks.named('classes')
-	def classesDir = layout.buildDirectory.dir('classes/java/main')
-	def guarded = [
-		'org/lwjgl/opengl/EarlyRenderLoop.class',
-		'com/periut/retrodragon/window/mixin/lwjgl3/MixinScreenFixClipboard.class',
-	]
-	// Always run: it is a millisecond of byte scanning and it must never be skipped as up to date.
-	outputs.upToDateWhen { false }
-	doLast {
-		byte[] needle = 'org/lwjgl/glfw/GLFW'.getBytes('UTF-8')
-		def root = classesDir.get().asFile
-		guarded.each { entry ->
-			File f = new File(root, entry)
-			if (!f.isFile()) {
-				throw new GradleException("noRawGlfwCheck: ${entry} was not compiled -- did it move? " +
-					"Update the guarded list in build.gradle.")
-			}
-			byte[] bytes = f.bytes
-			boolean hit = (0..(bytes.length - needle.length)).any { int i ->
-				(0..<needle.length).every { int j -> bytes[i + j] == needle[j] }
-			}
-			if (hit) {
-				throw new GradleException("noRawGlfwCheck: ${entry} references org.lwjgl.glfw.GLFW. " +
-					"It runs on the SDL3 backend too, where raw GLFW calls are silent no-ops -- " +
-					"go through org.lwjgl.opengl.Display instead.")
-			}
-		}
-	}
-}
-
-tasks.register('selfChecks') {
-	group = 'verification'
-	description = 'Every CPU-side self-check.'
-	dependsOn 'pipelineKeyTest', 'glShimTest', 'glStateTest', 'occlusionTest', 'arenaTest',
-		'vertexSinkTest', 'terrainLightTest', 'glCoverage', 'lineExpanderTest', 'blockAtlasTest',
-		'mipmapperTest', 'pixelStoreTest', 'retroSettingsTest', 'framePacingTest', 'noRawGlfwCheck'
-}
-
-// The Dawn bring-up check that used to live in retrogpu as ':retrogpu:smokeTest'.
-tasks.register('smokeTest', JavaExec) {
-	group = 'verification'
-	description = 'Dawn bring-up: instance -> adapter -> device -> WGSL -> 64x64 offscreen draw.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.gpu.WebGPUSmokeTest'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-// The compute half of the same bring-up: a dispatch whose result is read back and compared, so a
-// pass that quietly produced nothing cannot pass. See ComputeCheck for what each stage proves.
-tasks.register('computeCheck', JavaExec) {
-	group = 'verification'
-	description = 'Dispatches compute into 3D and 2D storage textures and asserts the values read back.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.gpu.ComputeCheck'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-tasks.register('webgpuStress', JavaExec) {
-	group = 'verification'
-	description = 'Drives the frame shapes a world load produces, offscreen, and requires a clean device.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.render.WebGpuStressTest'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-tasks.register('webgpuBench', JavaExec) {
-	group = 'verification'
-	description = 'Offscreen throughput for a terrain-shaped frame; no window, safe to leave running.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.render.WebGpuBench'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-// The other half of the picture: webgpuBench times the GEOMETRY, this times the FRAME. An empty
-// frame's cost is the ceiling the renderer cannot exceed no matter how cheap drawing becomes, and
-// it is invisible to every offscreen benchmark because it is made of acquire, submit, fence and
-// present rather than triangles.
-tasks.register('webgpuLoopBench', JavaExec) {
-	group = 'verification'
-	description = 'Frame-loop throughput against a real surface; empty frames, uncapped.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.render.WebGpuLoopBench'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	if (macOs) {
-		jvmArgs '-XstartOnFirstThread'
-	}
-	// Uncapped by default: the whole point is to measure the path the frame limiter is off on.
-	// -Dretroperf.pacing=balanced still works for a vsync comparison.
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-	if (!System.getProperties().containsKey('retroperf.pacing')) {
-		systemProperty 'retroperf.pacing', 'max'
-	}
-}
-
-tasks.register('featureProbe', JavaExec) {
-	group = 'verification'
-	description = 'Lists every WebGPU feature the adapter advertises.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.gpu.FeatureProbe'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-tasks.register('webgpuDraw', JavaExec) {
-	group = 'verification'
-	description = 'Renders beta-format geometry through the fixed-function WGSL pipeline, offscreen.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.render.WebGpuDrawTest'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
-}
-
-// A stub that reached a shipped jar would sit on the classpath ahead of the real StationAPI and
-// break every mod that uses it, in a way that would look like StationAPI itself was broken. The
-// source-set split already prevents it; this makes sure a future change to the jar tasks cannot
-// quietly undo that.
+// The StationAPI compile stubs must never ship.
 def verifyNoStubsInJar = tasks.register('verifyNoStubsInJar') {
 	group = 'verification'
 	description = 'Fails if any net/modificationstation class is present in an output jar.'
+	dependsOn tasks.named('assemble')
 	def jarFiles = layout.buildDirectory.dir('libs')
 	doLast {
-		def offenders = []
-		jarFiles.get().asFile.listFiles()?.findAll { it.name.endsWith('.jar') }?.each { file ->
-			new java.util.zip.ZipFile(file).withCloseable { zip ->
-				if (zip.entries().any { it.name.startsWith('net/modificationstation/') }) {
-					offenders << file.name
-				}
+		def offenders = jarFiles.get().asFile.listFiles()?.findAll { file ->
+			file.name.endsWith('.jar') && new java.util.zip.ZipFile(file).withCloseable { zip ->
+				zip.entries().any { it.name.startsWith('net/modificationstation/') }
 			}
 		}
 		if (offenders) {
-			throw new GradleException("StationAPI compile stubs leaked into: ${offenders.join(', ')}."
-				+ " They must never ship -- see src/stapiStub/java/net/modificationstation/README.md")
+			throw new GradleException("StationAPI compile stubs leaked into: ${offenders*.name.join(', ')}")
 		}
 	}
 }
-
 tasks.named('check') {
 	dependsOn verifyNoStubsInJar
 }
-tasks.named('verifyNoStubsInJar') {
-	dependsOn tasks.named('assemble')
-}
 
-// ---------------------------------------------------------------------------------------------
-// Publishing, for companion mods built against the shader API.
-//
-// The REMAPPED jar, not the raw one: a consumer's Loom remaps a mod dependency from intermediary
-// into its own mappings, and the raw jar carries named ones. Publishing that instead produces a
-// dependency that compiles and then cannot find a single method at runtime.
-//
-// The pom carries the LWJGL 3 and Dawn coordinates even though the jar already NESTS them, because
-// jar-in-jar reaches a production install and nothing else -- fabric-loader does not unpack nested
-// jars in a development environment. Without these, a consumer's `./gradlew runClient` starts with
-// zero org.lwjgl.* on the classpath and crashes in Minecraft.init. Both halves are needed: the pom
-// for a dev run, the nesting for a shipped jar where there is no gradle to resolve anything.
-// ---------------------------------------------------------------------------------------------
 publishing {
 	publications {
 		mod(MavenPublication) {
@@ -814,60 +201,28 @@ publishing {
 			artifact(tasks.named('sourcesJar')) {
 				classifier = 'sources'
 			}
-
+			// The nested jars are invisible to a consumer's classpath, so the pom names them.
 			pom.withXml {
-				def deps = asNode().appendNode('dependencies')
-				def add = { String group, String artifact, String ver, String classifier ->
-					def d = deps.appendNode('dependency')
-					d.appendNode('groupId', group)
-					d.appendNode('artifactId', artifact)
-					d.appendNode('version', ver)
-					if (classifier) d.appendNode('classifier', classifier)
-					d.appendNode('scope', 'runtime')
-					return d
+				def dependencies = asNode().appendNode('dependencies')
+				def add = { String module, String classifier ->
+					def dependency = dependencies.appendNode('dependency')
+					dependency.appendNode('groupId', 'org.lwjgl')
+					dependency.appendNode('artifactId', module)
+					dependency.appendNode('version', lwjglVersion)
+					if (classifier) dependency.appendNode('classifier', classifier)
+					dependency.appendNode('scope', 'runtime')
 				}
 				lwjglModules.each { module ->
-					add('org.lwjgl', module, lwjglVersion, null)
-					lwjglNativePlatforms.each { platform ->
-						add('org.lwjgl', module, lwjglVersion, "natives-${platform}")
-					}
-				}
-				dawnPlatforms.each { platform ->
-					def d = add('com.github.xpenatan.jWebGPU', "webgpu-desktop-jni-dawn_${platform}",
-						dawnVersion, null)
-					// Same reason as the configurations.configureEach exclude above: jParser's
-					// natives sit at the JAR ROOT, nothing here loads them, and root-level natives
-					// are what collides. A consumer must not inherit them either.
-					def ex = d.appendNode('exclusions').appendNode('exclusion')
-					ex.appendNode('groupId', 'com.github.xpenatan.jParser')
-					ex.appendNode('artifactId', '*')
+					add(module, null)
+					lwjglNativePlatforms.each { platform -> add(module, "natives-${platform}") }
 				}
 			}
 		}
 	}
-
-	// Gradle Module Metadata would take precedence over the pom for gradle consumers, and it is
-	// derived from the java component -- which this publication deliberately does not use, so it
-	// would advertise the raw jar and none of the dependencies above. The pom is the only truth.
 	tasks.withType(GenerateModuleMetadata).configureEach {
 		enabled = false
 	}
 	repositories {
 		mavenLocal()
 	}
-}
-
-// Compiles a directory of WGSL against a real device -- the offline half of a shader check. A
-// companion mod dumps its assembled programs and points this at them; see WgslCheck.
-tasks.register('wgslCheck', JavaExec) {
-	group = 'verification'
-	description = 'Compiles every .wgsl in -Pdir=<directory> against a headless Dawn device.'
-	classpath = sourceSets.main.runtimeClasspath
-	mainClass = 'com.periut.retrodragon.gpu.WgslCheck'
-	jvmArgs '--enable-native-access=ALL-UNNAMED'
-	// Defaults to this project's own programs, so `./gradlew wgslCheck` with no arguments checks the
-	// shaders that ship. build/wgsl was the old default and is nothing until a companion mod dumps
-	// its programs there, so the bare task could only ever fail.
-	args = [project.findProperty('dir') ?: 'src/main/resources/assets/retrodragon/shaders/wgsl']
-	systemProperties System.getProperties().findAll { k, v -> forwarded(k) }
 }

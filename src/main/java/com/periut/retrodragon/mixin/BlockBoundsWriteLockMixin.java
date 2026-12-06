@@ -2,7 +2,7 @@ package com.periut.retrodragon.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.periut.retrodragon.render.MeshLock;
+import com.periut.retrodragon.terrain.Mesher;
 
 import net.minecraft.block.Block;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.Mixin;
  *
  * <h2>Why here rather than at the callers</h2>
  *
- * A mesh worker holds {@link MeshLock#BLOCK_BOUNDS} across a whole {@code BlockRenderManager.render}
+ * A mesh worker holds {@link Mesher.LOCK} across a whole {@code BlockRenderManager.render}
  * call ({@code SectionMesher}), because beta renders a non-cube block by writing the shared
  * {@code Block.BLOCKS[id]} singleton's bounds and then reading them back face by face. That span is
  * only safe if NOTHING else writes those fields while it runs -- and plenty did.
@@ -49,13 +49,13 @@ import org.spongepowered.asm.mixin.Mixin;
 public class BlockBoundsWriteLockMixin {
 
 	@WrapMethod(method = "setBoundingBox(FFFFFF)V")
-	private void retroperf$lockBoundsWrite(float minX, float minY, float minZ,
+	private void retrodragon$lockBoundsWrite(float minX, float minY, float minZ,
 			float maxX, float maxY, float maxZ, Operation<Void> original) {
-		if (!MeshLock.active) {
+		if (!Mesher.threaded) {
 			original.call(minX, minY, minZ, maxX, maxY, maxZ);
 			return;
 		}
-		synchronized (MeshLock.BLOCK_BOUNDS) {
+		synchronized (Mesher.LOCK) {
 			original.call(minX, minY, minZ, maxX, maxY, maxZ);
 		}
 	}

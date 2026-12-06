@@ -4,7 +4,7 @@ import java.util.List;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.periut.retrodragon.render.MeshLock;
+import com.periut.retrodragon.terrain.Mesher;
 
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.Box;
@@ -19,11 +19,11 @@ import org.spongepowered.asm.mixin.Mixin;
 public class WorldCollisionLockMixin {
 
 	@WrapMethod(method = "getEntityCollisions(Lnet/minecraft/entity/Entity;Lnet/minecraft/util/math/Box;)Ljava/util/List;")
-	private List<Box> retroperf$lockCollisions(Entity entity, Box box, Operation<List<Box>> original) {
-		if (!MeshLock.active) {
+	private List<Box> retrodragon$lockCollisions(Entity entity, Box box, Operation<List<Box>> original) {
+		if (!Mesher.threaded) {
 			return original.call(entity, box);
 		}
-		synchronized (MeshLock.BLOCK_BOUNDS) {
+		synchronized (Mesher.LOCK) {
 			return original.call(entity, box);
 		}
 	}

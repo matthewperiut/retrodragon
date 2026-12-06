@@ -31,7 +31,6 @@
  */
 package org.lwjgl;
 
-import com.periut.retrodragon.window.lwjgl3compat.util.OS;
 
 /**
  * Created by gudenau on 5/30/2017.
@@ -84,7 +83,15 @@ public class Sys {
     }
 
     public static boolean openURL(String url) {
-		OS.current().open(url);
-		return true;
+        String os = System.getProperty("os.name", "").toLowerCase();
+        String[] command = os.contains("mac") ? new String[] { "open", url }
+            : os.contains("win") ? new String[] { "rundll32", "url.dll,FileProtocolHandler", url }
+            : new String[] { "xdg-open", url };
+        try {
+            new ProcessBuilder(command).start();
+            return true;
+        } catch (java.io.IOException e) {
+            return false;
+        }
     }
 }
