@@ -9,6 +9,7 @@ import javax.imageio.ImageIO;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.SingleplayerInteractionManager;
+import net.minecraft.client.gui.screen.ConnectScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -34,6 +35,8 @@ public final class SelfTest {
 	public static final boolean ENABLED = "true".equals(RetroDragon.setting("test"));
 	private static final double WORLD = Double.parseDouble(
 		RetroDragon.setting("test.seconds") == null ? "12" : RetroDragon.setting("test.seconds"));
+	/** {@code retrodragon.test.server=host:port}: run the test on that server rather than in a new world. */
+	private static final String SERVER = RetroDragon.setting("test.server");
 	private static long started, lastReport;
 	private static int frames, step, framesInStep;
 
@@ -61,6 +64,11 @@ public final class SelfTest {
 		switch (step) {
 			case 0 -> at(seconds, 3.0, () -> capture(client, "title"));
 			case 1 -> at(seconds, 3.5, () -> {
+				if (SERVER != null) {   // join a server instead; the rest of the run then happens there
+					String[] address = SERVER.split(":");
+					client.setScreen(new ConnectScreen(client, address[0], Integer.parseInt(address[1])));
+					return;
+				}
 				client.interactionManager = new SingleplayerInteractionManager(client);
 				// StationAPI rewrites a save into a format vanilla cannot read back, so it gets its own.
 				String world = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("stationapi")
@@ -138,6 +146,9 @@ public final class SelfTest {
 			});
 			case 17 -> at(seconds, 17.0 + WORLD, () -> {
 				RetroDragon.LOGGER.info("self-test: windowed again at {}x{}", Display.getWidth(), Display.getHeight());
+				if (SERVER != null) {
+					expect("still connected to the server", client.world != null && client.world.isRemote);
+				}
 				client.scheduleStop();
 			});
 			default -> {

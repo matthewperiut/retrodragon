@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   selftest:
-    name: ${{ matrix.os }} ${{ matrix.backend }}
+    name: ${{ matrix.os }} ${{ matrix.backend }}${{ matrix.server && ' server' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -26,6 +26,8 @@ jobs:
         include:
           - { os: ubuntu-latest, backend: opengl }
           - { os: ubuntu-latest, backend: legacy }
+          # Against a vanilla b1.7.3 server: the client has to get in and stay in.
+          - { os: ubuntu-latest, backend: opengl, server: true }
           - { os: windows-latest, backend: opengl, mesa: true }
           - { os: windows-latest, backend: legacy, mesa: true }
           # No Mesa: Windows' built-in OpenGL 1.1, which is what a machine without a usable driver
@@ -68,6 +70,14 @@ jobs:
           chmod +x ./gradlew
           mkdir -p run && printf '${{ matrix.options }}' > run/options.txt
           export RETRODRAGON_TEST=true RETRODRAGON_BACKEND=${{ matrix.backend }}
+          if [ -n "${{ matrix.server }}" ]; then
+            ./gradlew compileJava > /dev/null 2>&1   # fetches the server jar along with everything else
+            mkdir server && cp ~/.gradle/caches/fabric-loom/b1.7.3/minecraft-server.jar server/
+            printf 'online-mode=false\nserver-port=25599\n' > server/server.properties
+            (cd server && java -Xmx1G -jar minecraft-server.jar nogui > ../server.log 2>&1 &)
+            for i in $(seq 1 60); do grep -q "Done" server.log 2>/dev/null && break; sleep 2; done
+            export RETRODRAGON_TEST_SERVER=127.0.0.1:25599
+          fi
           run="./gradlew runClient"
           if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a -s '-screen 0 1280x800x24' $run"; fi
           # The verdict is read from the log below, not from the exit code: a machine with no audio
@@ -79,14 +89,19 @@ jobs:
         shell: bash
         run: |
           grep -q "self-test: windowed again" run.log || { echo "the self-test did not finish"; tail -60 run.log; exit 1; }
-          test "$(grep -c 'self-test: PASS' run.log)" = 4 || { echo "an input check failed"; exit 1; }
+          test "$(grep -c 'self-test: PASS' run.log)" = ${{ matrix.server && 5 || 4 }} || { echo "a check failed"; exit 1; }
+          if [ -n "${{ matrix.server }}" ]; then
+            grep "logged in\|lost connection" server.log
+            test "$(grep -c 'logged in' server.log)" = 1 || { echo "the client was dropped and had to rejoin"; exit 1; }
+          fi
           ! grep -q "self-test: FAIL" run.log
           if [ -n "${{ matrix.expect }}" ]; then grep -q "graphics: ${{ matrix.expect }}" run.log; fi
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: selftest-${{ matrix.os }}-${{ matrix.backend }}
+          name: selftest-${{ matrix.os }}-${{ matrix.backend }}${{ matrix.server && '-server' || '' }}
           path: |
             run.log
+            server.log
             run/retrodragon-test/
