@@ -10,6 +10,7 @@ import com.periut.retrodragon.gpu.Gpu;
 
 import net.minecraft.block.Block;
 import net.minecraft.client.render.Tessellator;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.client.render.block.BlockRenderManager;
 import net.minecraft.client.render.chunk.ChunkBuilder;
 import net.minecraft.world.LightType;
@@ -76,7 +77,7 @@ public final class Mesher {
 
 	public static void submit(Job job) {
 		if (worker == null) {
-			workerTessellator = new Tessellator(2097152);
+			workerTessellator = new RoutingTessellator(2097152);
 			worker = new Thread(Mesher::work, "RetroDragon mesher");
 			worker.setDaemon(true);
 			worker.setPriority(Thread.NORM_PRIORITY - 1);
@@ -186,6 +187,11 @@ public final class Mesher {
 	// ---- meshing ----
 
 	private static Result mesh(Job job, Tessellator tessellator, Pass pass) {
+		if (onWorker()) {
+			// This thread's Vec3d pool (see Vec3dCacheMixin) is reused from the top for each section.
+			// On the render thread the game resets its own, and vectors of its are live right now.
+			Vec3d.resetCacheCount();
+		}
 		Result result = new Result(job);
 		WorldRegion region = job.region;
 		pass.darkness = 0;
@@ -325,5 +331,8 @@ public final class Mesher {
 	public interface MeshSource {
 		/** The vertices tessellated since {@code start}, leaving the Tessellator idle and empty. */
 		int[] retrodragon$take();
+
+		/** Whether {@code start} has been called without a {@code draw} or {@code take} since. */
+		boolean retrodragon$drawing();
 	}
 }

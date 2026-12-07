@@ -802,8 +802,13 @@ public final class MetalGpu extends Gpu {
 					float2 dx = dfdx(in.uv), dy = dfdy(in.uv), edge = 0.5 / float2(tex.get_width(), tex.get_height());
 					float tile = u.offset.w > 0.0 ? u.offset.w : 1.0 / 16.0;
 					float2 lo = floor(in.uv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
-					c *= 0.25 * (tex.sample(smp, clamp(in.uv + dx * 0.125 + dy * 0.375, lo, hi)) + tex.sample(smp, clamp(in.uv - dx * 0.375 + dy * 0.125, lo, hi))
-						+ tex.sample(smp, clamp(in.uv + dx * 0.375 - dy * 0.125, lo, hi)) + tex.sample(smp, clamp(in.uv - dx * 0.125 - dy * 0.375, lo, hi)));
+					// One level sharper than the GPU picks: four samples do the smoothing the coarser level would.
+					float4 t0 = tex.sample(smp, clamp(in.uv + dx * 0.125 + dy * 0.375, lo, hi), bias(-1.0)), t1 = tex.sample(smp, clamp(in.uv - dx * 0.375 + dy * 0.125, lo, hi), bias(-1.0)),
+						t2 = tex.sample(smp, clamp(in.uv + dx * 0.375 - dy * 0.125, lo, hi), bias(-1.0)), t3 = tex.sample(smp, clamp(in.uv - dx * 0.125 - dy * 0.375, lo, hi), bias(-1.0));
+					// Colour weighted by alpha: a sample that lands on a transparent texel adds no colour,
+					// only less coverage. A plain mean pulls in whatever is stored there, black or white.
+					float cover = t0.a + t1.a + t2.a + t3.a;
+					c *= float4((t0.rgb * t0.a + t1.rgb * t1.a + t2.rgb * t2.a + t3.rgb * t3.a) / max(cover, 1e-4), cover * 0.25);
 				} else {
 					c *= tex.sample(smp, in.uv);
 				}

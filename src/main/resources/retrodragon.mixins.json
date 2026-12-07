@@ -6,9 +6,11 @@
   "plugin": "com.periut.retrodragon.asm.MixinPlugin",
   "client": [
     "BlockBoundsWriteLockMixin",
+    "CactusJointMixin",
     "ChunkBuilderMixin",
     "GameRendererMixin",
     "GlClassesMixin",
+    "HeldItemGapMixin",
     "MinecraftAccessor",
     "MinecraftAppletMixin",
     "MinecraftMixin",

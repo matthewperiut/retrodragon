@@ -139,6 +139,12 @@ public final class Gl {
 		if (bound != 0 && texHandle[bound] != 0L) {
 			atlas(bound);
 		}
+		boolean filtered = com.periut.retrodragon.Settings.rgss() || (sampler() & Gpu.MIPMAP) != 0;
+		// The cutout layer, filtered: cut at one half. A filtered alpha is a share of samples that are
+		// visible, and beta's 0.1 draws the pixel when any one of them is, which fattens leaves and grass.
+		if (filtered && (caps & Gpu.BLEND) == 0 && U[Gpu.U_MISC] >= 0.0F) {
+			U[Gpu.U_MISC] = Math.max(U[Gpu.U_MISC], 0.5F);
+		}
 		U[Gpu.U_OFFSET + 2] = com.periut.retrodragon.Settings.rgss() ? 1.0F : 0.0F;
 		U[Gpu.U_OFFSET + 3] = texWidth[bound] > 0 ? (float) tileSize(bound) / texWidth[bound] : 1.0F / 16.0F;
 		Gpu.I.drawTerrain(buffer, quads, bases, draws, offsets, state(), texture(), sampler(), U);
@@ -166,7 +172,10 @@ public final class Gl {
 				texLevels[name] = levels;
 				Gpu.I.texUpload(texHandle[name], 0, 0, texWidth[name], texHeight[name],
 					ByteBuffer.allocateDirect(texShadow[name].length).put(0, texShadow[name]));
+				long start = System.nanoTime();
 				uploadLevels(name, 0, 0, texWidth[name], texHeight[name]);
+				com.periut.retrodragon.RetroDragon.LOGGER.info("block atlas {}x{}: {} mip levels in {} ms",
+					texWidth[name], texHeight[name], levels, (System.nanoTime() - start) / 1000000L);
 			}
 		}
 	}
@@ -203,11 +212,21 @@ public final class Gl {
 		return Math.max(1, texWidth[name] / 16);
 	}
 
-	/** Rebuilds every mip level of an atlas over a rectangle of level 0 that changed. */
+	/**
+	 * Rebuilds every mip level of an atlas over a rectangle of level 0 that changed. Level 0 itself is
+	 * uploaded again too, with colour under its transparent texels; see {@link Mipmaps}.
+	 */
 	private static void uploadLevels(int name, int x, int y, int width, int height) {
 		int[] area = new int[4];
-		for (int level = 1; level < texLevels[name]; level++) {
-			ByteBuffer pixels = Mipmaps.build(texShadow[name], texWidth[name], level, x, y, width, height, area);
+		int tile = tileSize(name);
+		// Whole tiles, so a texel at the edge of the rectangle still sees its tile's other texels.
+		int x0 = x / tile * tile, y0 = y / tile * tile;
+		width = Math.min(texWidth[name], (x + width + tile - 1) / tile * tile) - x0;
+		height = Math.min(texHeight[name], (y + height + tile - 1) / tile * tile) - y0;
+		x = x0;
+		y = y0;
+		for (int level = 0; level < texLevels[name]; level++) {
+			ByteBuffer pixels = Mipmaps.build(texShadow[name], texWidth[name], level, tile, x, y, width, height, area);
 			Gpu.I.texUpload(texHandle[name], level, area[0], area[1], area[2], area[3], pixels);
 		}
 	}

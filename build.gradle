@@ -226,3 +226,11 @@ publishing {
 		mavenLocal()
 	}
 }
+
+// Offline check of the atlas mip builder: transparent texels take colour from their own tile only.
+tasks.register('mipmapsCheck', JavaExec) {
+	group = 'verification'
+	classpath = sourceSets.main.output
+	mainClass = 'com.periut.retrodragon.gl.Mipmaps'
+}
+tasks.named('check') { dependsOn 'mipmapsCheck' }

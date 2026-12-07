@@ -578,8 +578,13 @@ public final class GlGpu extends Gpu {
 					vec2 dx = dFdx(vUv), dy = dFdy(vUv), edge = 0.5 / vec2(textureSize(tex, 0));
 					float tile = u[11].w > 0.0 ? u[11].w : 1.0 / 16.0;
 					vec2 lo = floor(vUv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
-					c *= 0.25 * (texture(tex, clamp(vUv + dx * 0.125 + dy * 0.375, lo, hi)) + texture(tex, clamp(vUv - dx * 0.375 + dy * 0.125, lo, hi))
-						+ texture(tex, clamp(vUv + dx * 0.375 - dy * 0.125, lo, hi)) + texture(tex, clamp(vUv - dx * 0.125 - dy * 0.375, lo, hi)));
+					// One level sharper than the GPU picks: four samples do the smoothing the coarser level would.
+					vec4 t0 = texture(tex, clamp(vUv + dx * 0.125 + dy * 0.375, lo, hi), -1.0), t1 = texture(tex, clamp(vUv - dx * 0.375 + dy * 0.125, lo, hi), -1.0),
+						t2 = texture(tex, clamp(vUv + dx * 0.375 - dy * 0.125, lo, hi), -1.0), t3 = texture(tex, clamp(vUv - dx * 0.125 - dy * 0.375, lo, hi), -1.0);
+					// Colour weighted by alpha: a sample that lands on a transparent texel adds no colour,
+					// only less coverage. A plain mean pulls in whatever is stored there, black or white.
+					float cover = t0.a + t1.a + t2.a + t3.a;
+					c *= vec4((t0.rgb * t0.a + t1.rgb * t1.a + t2.rgb * t2.a + t3.rgb * t3.a) / max(cover, 1e-4), cover * 0.25);
 				} else {
 					c *= texture(tex, vUv);
 				}
