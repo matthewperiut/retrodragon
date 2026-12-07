@@ -275,10 +275,20 @@ public final class Mesher {
 		ByteBuffer out = ByteBuffer.allocate(quads * 4 * Gpu.TERRAIN_VERTEX).order(ByteOrder.nativeOrder());
 		int at = 0;
 		for (int quad = 0; quad < quads; quad++) {
+			float minU = Float.POSITIVE_INFINITY, maxU = Float.NEGATIVE_INFINITY;
+			float minV = Float.POSITIVE_INFINITY, maxV = Float.NEGATIVE_INFINITY;
+			for (int corner = 0; corner < 4; corner++) {
+				int from = (quad * 6 + (corner == 3 ? 5 : corner)) * 8;
+				float u = Float.intBitsToFloat(day[from + 3]), v = Float.intBitsToFloat(day[from + 4]);
+				minU = Math.min(minU, u);
+				maxU = Math.max(maxU, u);
+				minV = Math.min(minV, v);
+				maxV = Math.max(maxV, v);
+			}
 			for (int corner = 0; corner < 4; corner++) {
 				int from = (quad * 6 + (corner == 3 ? 5 : corner)) * 8;
 				out.putShort(at, fixed(day[from])).putShort(at + 2, fixed(day[from + 1])).putShort(at + 4, fixed(day[from + 2]));
-				out.putShort(at + 8, unit(day[from + 3])).putShort(at + 10, unit(day[from + 4]));
+				out.putShort(at + 8, unit(day[from + 3], minU, maxU)).putShort(at + 10, unit(day[from + 4], minV, maxV));
 				int color = day[from + 5];
 				int ratio = 255;
 				if (night != null) {
@@ -298,8 +308,17 @@ public final class Mesher {
 		return (short) Math.clamp(Math.round(Float.intBitsToFloat(floatBits) * 1024.0F), -32768, 32767);
 	}
 
-	private static short unit(int floatBits) {
-		return (short) Math.clamp(Math.round(Float.intBitsToFloat(floatBits) * 65535.0F), 0, 65535);
+	/**
+	 * A texture coordinate as unorm16, rounded toward the inside of its quad's texture rectangle. On a
+	 * 2048+ texel atlas one step is wider than the 0.01 texel inset vanilla leaves at sprite edges, so
+	 * rounding to nearest can put an edge on the neighbouring sprite's first texel.
+	 */
+	private static short unit(int floatBits, float min, float max) {
+		float uv = Float.intBitsToFloat(floatBits);
+		double scaled = uv * 65535.0;
+		long packed = min < max && uv == min ? (long) Math.ceil(scaled)
+			: min < max && uv == max ? (long) Math.floor(scaled) : Math.round(scaled);
+		return (short) Math.clamp(packed, 0, 65535);
 	}
 
 	/** Implemented on Tessellator by mixin. */
