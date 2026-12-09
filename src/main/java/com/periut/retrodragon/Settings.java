@@ -12,8 +12,8 @@ import net.fabricmc.loader.api.FabricLoader;
 
 /**
  * The graphics options a player can change while playing, kept in {@code config/retrodragon.properties}
- * next to {@code backend}. All of them are off by default; render scale defaults to the window's own
- * resolution. A JVM property {@code retrodragon.<key>} (or {@code RETRODRAGON_<KEY>}) overrides the file
+ * next to {@code backend}. All of them are off by default, but for greedy meshing, which changes nothing
+ * that is drawn; render scale defaults to the window's own resolution. A JVM property {@code retrodragon.<key>} (or {@code RETRODRAGON_<KEY>}) overrides the file
  * for that launch. {@link com.periut.retrodragon.api.RetroSettings} is the public face of this class.
  */
 public final class Settings {
@@ -23,7 +23,7 @@ public final class Settings {
 	/** World resolution as a multiple of the window's size in points; 0 means the window's own pixels. */
 	private static volatile float renderScale;
 	private static volatile String scaleFilter = NEAREST;
-	private static volatile boolean fxaa, mipmaps, rgss;
+	private static volatile boolean fxaa, mipmaps, rgss, greedy = true, fastText = true;
 	private static boolean loaded;
 
 	private Settings() {
@@ -41,6 +41,8 @@ public final class Settings {
 		fxaa = "true".equals(value(file, "fxaa"));
 		mipmaps = "true".equals(value(file, "mipmaps"));
 		rgss = "true".equals(value(file, "rgss"));
+		greedy = !"false".equals(value(file, "greedyMeshing"));
+		fastText = !"false".equals(value(file, "fastText"));
 	}
 
 	private static String value(Properties file, String key) {
@@ -81,6 +83,8 @@ public final class Settings {
 		properties.setProperty("fxaa", Boolean.toString(fxaa));
 		properties.setProperty("mipmaps", Boolean.toString(mipmaps));
 		properties.setProperty("rgss", Boolean.toString(rgss));
+		properties.setProperty("greedyMeshing", Boolean.toString(greedy));
+		properties.setProperty("fastText", Boolean.toString(fastText));
 		Path file = file();
 		try {
 			Files.createDirectories(file.getParent());
@@ -186,5 +190,35 @@ public final class Settings {
 			rgss = on;
 			save();
 		}
+	}
+
+	/** Whether the faces of a flat wall are merged into single quads; see {@code terrain.Greedy}. */
+	public static boolean greedy() {
+		load();
+		return greedy;
+	}
+
+	public static void setGreedy(boolean on) {
+		load();
+		if (on != greedy) {
+			greedy = on;
+			save();
+			com.periut.retrodragon.terrain.Mesher.remeshAll();
+		}
+	}
+
+	/** Whether text is drawn by {@code gl.FastText}; off when a font mod draws glyphs its own way. */
+	public static boolean fastText() {
+		load();
+		return fastText;
+	}
+
+	public static void setFastText(boolean on) {
+		load();
+		if (on != fastText) {
+			fastText = on;
+			save();
+		}
+		com.periut.retrodragon.gl.FastText.enabled = on;
 	}
 }

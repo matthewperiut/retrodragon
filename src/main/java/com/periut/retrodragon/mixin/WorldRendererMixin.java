@@ -4,6 +4,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import com.periut.retrodragon.gpu.Gpu;
+import com.periut.retrodragon.terrain.Batch;
 import com.periut.retrodragon.terrain.Mesher;
 import com.periut.retrodragon.terrain.Terrain;
 
@@ -26,12 +27,21 @@ public abstract class WorldRendererMixin {
 	private static final float NEAR = 28.0F * 28.0F;
 	/** What one frame may spend here. Preparing a section can load or generate the chunks around it. */
 	private static final long BUDGET = 4_000_000L;
+	/**
+	 * Squared distance within which a section changed on screen goes to the mesher ahead of everything,
+	 * as the rest of its batch waits for it. Farther out, changes are mostly the world still loading.
+	 */
+	private static final float URGENT = 64.0F * 64.0F;
 
 	@Shadow private Minecraft client;
 	@Shadow private World world;
 	@Shadow private ChunkBuilder[] sortedChunks;
+	@Shadow private ChunkBuilder[] chunks;
 	@Shadow private List<ChunkBuilder> dirtyChunks;
 	@Shadow private int chunkCount;
+	@Shadow private int chunkCountX;
+	@Shadow private int chunkCountY;
+	@Shadow private int chunkCountZ;
 	@Shadow private int invisibleChunkCount;
 	@Shadow private int compiledChunkCount;
 	@Shadow private int emptyChunkCount;
@@ -48,9 +58,19 @@ public abstract class WorldRendererMixin {
 			return;
 		}
 		cir.setReturnValue(true);
+		Batch.nextFrame();
 		for (Mesher.Result result = Mesher.poll(); result != null; result = Mesher.poll()) {
-			((Terrain.Section) result.job.section()).retrodragon$apply(result);
+			Batch.arrive(result);
 		}
+		if (Mesher.takeRemesh() && chunks != null) {   // greedy meshing was switched: every mesh is the other kind
+			for (ChunkBuilder section : chunks) {
+				if (section != null && !section.dirty) {
+					dirtyChunks.add(section);
+					section.dirty = true;   // not invalidate(): this is no change to batch (see Batch)
+				}
+			}
+		}
+		Mesher.backlog = dirtyChunks.size();
 		if (dirtyChunks.isEmpty()) {
 			return;
 		}
@@ -61,13 +81,16 @@ public abstract class WorldRendererMixin {
 			ChunkBuilder section = dirtyChunks.get(i);
 			Terrain.Section mesh = (Terrain.Section) section;
 			boolean sent = false;
+			boolean urgent = mesh.retrodragon$changed() && section.squaredDistanceTo(camera) < URGENT;
 			if (i == 0 || System.nanoTime() < deadline) {
 				if (mesh.retrodragon$built() && section.squaredDistanceTo(camera) < NEAR) {
 					mesh.retrodragon$meshNow();
 					sent = true;
 				} else {
-					sent = Mesher.hasRoom() && mesh.retrodragon$queue();
+					sent = mesh.retrodragon$queue(urgent);
 				}
+			} else if (urgent && System.nanoTime() < deadline + BUDGET) {
+				sent = mesh.retrodragon$queue(true);   // quick to send, its chunks being loaded
 			}
 			if (sent) {
 				section.dirty = false;
@@ -76,6 +99,30 @@ public abstract class WorldRendererMixin {
 			}
 		}
 		dirtyChunks.subList(kept, dirtyChunks.size()).clear();
+	}
+
+	/**
+	 * A block or two changing (not a chunk's worth arriving) is about to mark these sections dirty: they go
+	 * on screen together, and with any mesh of theirs not yet on screen (see Batch).
+	 */
+	@Inject(method = "markDirty(IIIIII)V", at = @At("HEAD"))
+	private void retrodragon$markDirty(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, CallbackInfo ci) {
+		if (Gpu.I == null || chunks == null) {
+			return;
+		}
+		boolean small = maxX - minX <= 3 && maxZ - minZ <= 3;
+		Batch.change(small);
+		if (!small) {
+			return;
+		}
+		for (int sx = minX >> 4; sx <= maxX >> 4; sx++) {
+			for (int sy = minY >> 4; sy <= maxY >> 4; sy++) {
+				for (int sz = minZ >> 4; sz <= maxZ >> 4; sz++) {
+					int ix = Math.floorMod(sx, chunkCountX), iy = Math.floorMod(sy, chunkCountY), iz = Math.floorMod(sz, chunkCountZ);
+					((Terrain.Section) chunks[(iz * chunkCountY + iy) * chunkCountX + ix]).retrodragon$touch();
+				}
+			}
+		}
 	}
 
 	@Inject(method = "renderChunks(IIID)I", at = @At("HEAD"), cancellable = true)

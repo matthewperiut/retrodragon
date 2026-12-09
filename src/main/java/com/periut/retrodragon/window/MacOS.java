@@ -172,6 +172,66 @@ public final class MacOS {
 		return org.lwjgl.system.macosx.ObjCRuntime.sel_getUid(name);
 	}
 
+	private static int staleChecks;
+	private static boolean unstickUnavailable;
+
+	/**
+	 * Thread 0, while the game wants the pointer grabbed. Clears SDL's Cocoa "window is being moved /
+	 * focus click pending" state when it is plainly stale, which re-applies relative mouse mode.
+	 *
+	 * <p>SDL 3's {@code Cocoa_SetRelativeMouseMode(true)} returns success WITHOUT doing anything while
+	 * {@code [listener isMovingOrFocusClickPending]} is true, and relies on the listener to apply it
+	 * once the drag or click finishes. That bookkeeping can be left set for good: a mouse down on the
+	 * title bar whose mouse up never arrives there (a title bar drag, the green button's fullscreen
+	 * transition, a click that only activated the window), or a programmatic {@code windowWillMove}
+	 * with no mouse up after it. SDL's own flag still says relative mode is on, so re-requesting it
+	 * is a no-op, and the cursor stays free and the camera dead. Only {@code windowDidResize} (and
+	 * miniaturize) clear the focus-click state unconditionally, which is why resizing the window
+	 * "fixed" it. Here it is cleared once no mouse button is physically down on two checks in a row,
+	 * so a real drag in progress is never interrupted.
+	 */
+	static void unstickRelativeMouse(long sdlWindow) {
+		if (!MACOS || unstickUnavailable || sdlWindow == 0L) {
+			return;
+		}
+		try {
+			long msgSend = org.lwjgl.system.macosx.ObjCRuntime.getLibrary().getFunctionAddress("objc_msgSend");
+			long nsWindow = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(
+				org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow), org.lwjgl.sdl.SDLVideo.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, 0L);
+			long listener = nsWindow == 0L ? 0L : JNI.invokePPP(nsWindow, sel("delegate"), msgSend);
+			if (listener == 0L || !responds(listener, "isMovingOrFocusClickPending", msgSend)
+				|| !responds(listener, "clearFocusClickPending:", msgSend) || !responds(listener, "windowDidFinishMoving", msgSend)) {
+				unstickUnavailable = true;   // a different SDL; nothing to fix up
+				return;
+			}
+			boolean pending = (JNI.invokePPP(listener, sel("isMovingOrFocusClickPending"), msgSend) & 0xFFL) != 0L;
+			long buttons = JNI.invokePPP(org.lwjgl.system.macosx.ObjCRuntime.objc_getClass("NSEvent"),
+				sel("pressedMouseButtons"), msgSend);
+			if (!pending || buttons != 0L) {
+				staleChecks = 0;
+				return;
+			}
+			if (++staleChecks < 2) {   // give a mouse up that is already queued the chance to land first
+				return;
+			}
+			staleChecks = 0;
+			com.periut.retrodragon.RetroDragon.LOGGER.info("macOS: SDL was holding relative mouse mode back for a"
+				+ " window move or focus click that had already ended; re-applying the mouse grab");
+			// The last of these to clear the state runs SDL's own re-apply (warp into the window,
+			// dissociate the cursor, hide it); the others do nothing.
+			for (long button = 0; button < 32; button++) {
+				JNI.invokePPPV(listener, sel("clearFocusClickPending:"), button, msgSend);
+			}
+			JNI.invokePPV(listener, sel("windowDidFinishMoving"), msgSend);
+		} catch (Throwable t) {
+			unstickUnavailable = true;
+		}
+	}
+
+	private static boolean responds(long object, String selector, long msgSend) {
+		return (JNI.invokePPPP(object, sel("respondsToSelector:"), sel(selector), msgSend) & 0xFFL) != 0L;
+	}
+
 	/** Lets the title bar follow the system's light or dark setting rather than the JVM's default. */
 	static void followSystemAppearance() {
 		try {

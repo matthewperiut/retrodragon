@@ -35,6 +35,11 @@ public abstract class TessellatorMixin implements Mesher.MeshSource {
 	}
 
 	@Override
+	public int retrodragon$position() {
+		return bufferPosition;
+	}
+
+	@Override
 	public boolean retrodragon$drawing() {
 		return drawing;
 	}

@@ -401,12 +401,23 @@ public final class Window {
 			}
 		}
 		applySize();
-		// Re-assert rather than assume: a grab requested before the window had focus does not stick.
+		// Re-assert rather than assume: a grab requested before the window existed has to be applied.
+		// This only compares SDL's per-window flag, not what the OS is actually doing with the cursor.
 		if (focused && SDLMouse.SDL_GetWindowRelativeMouseMode(window) != grabWanted) {
 			MainThread.run(() -> SDLMouse.SDL_SetWindowRelativeMouseMode(window, grabWanted));
 			deltaX = deltaY = 0;
 		}
+		// macOS: SDL can record relative mode as on while Cocoa never applied it; see MacOS.unstickRelativeMouse.
+		if (MACOS && grabWanted && focused) {
+			long now = System.nanoTime();
+			if (now - lastGrabCheck > 250_000_000L) {
+				lastGrabCheck = now;
+				MainThread.run(() -> MacOS.unstickRelativeMouse(window));
+			}
+		}
 	}
+
+	private static long lastGrabCheck;
 
 	private static void handle(SDL_Event event) {
 		switch (event.type()) {
@@ -426,7 +437,7 @@ public final class Window {
 					keyDown[key] = down;
 				}
 				if (!event.key().repeat() || repeatEvents) {
-					pushKey(key, down, '\0');
+					pushKey(key, down, down ? keyCharacter(event) : '\0');
 				}
 			}
 			case SDLEvents.SDL_EVENT_TEXT_INPUT -> {
@@ -454,6 +465,34 @@ public final class Window {
 			default -> {
 			}
 		}
+	}
+
+	/**
+	 * The character LWJGL 2 would have attached to a key press, where SDL's text events cannot supply it.
+	 *
+	 * Enter, Tab and Backspace never produce SDL text, yet beta's screens test for them by character
+	 * (create world submits on '\r'). And while the game holds the mouse SDL's text input is off, so no
+	 * text arrives at all; the press then carries its layout-mapped character (Shift+7 is '/' on a German
+	 * layout) for code that wants to know what the key types, such as '/' opening chat. With text input
+	 * on, printable characters come only from SDL_EVENT_TEXT_INPUT, so nothing is ever typed twice.
+	 */
+	private static char keyCharacter(SDL_Event event) {
+		switch (event.key().scancode()) {
+			case org.lwjgl.sdl.SDLScancode.SDL_SCANCODE_RETURN, org.lwjgl.sdl.SDLScancode.SDL_SCANCODE_KP_ENTER -> {
+				return '\r';
+			}
+			case org.lwjgl.sdl.SDLScancode.SDL_SCANCODE_TAB -> {
+				return '\t';
+			}
+			case org.lwjgl.sdl.SDLScancode.SDL_SCANCODE_BACKSPACE -> {
+				return '\b';
+			}
+			default -> {
+			}
+		}
+		int code = event.key().key();
+		boolean chord = (event.key().mod() & (org.lwjgl.sdl.SDLKeycode.SDL_KMOD_CTRL | org.lwjgl.sdl.SDLKeycode.SDL_KMOD_GUI)) != 0;
+		return grabWanted && !chord && code >= 0x20 && code < 0x7F ? (char) code : '\0';
 	}
 
 	private static void setFocused(boolean now) {

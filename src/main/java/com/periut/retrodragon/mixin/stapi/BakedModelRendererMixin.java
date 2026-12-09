@@ -20,6 +20,7 @@ public class BakedModelRendererMixin {
 		target = "Lnet/modificationstation/stationapi/impl/client/arsenic/renderer/render/BakedModelRendererImpl;"
 			+ "tessellator:Lnet/minecraft/client/render/Tessellator;"))
 	private Tessellator retrodragon$meshTessellator(BakedModelRendererImpl self) {
+		Mesher.bakedQuad();   // not the standard cube renderer's: kept out of greedy meshing
 		Tessellator mine = Mesher.redirect(Tessellator.INSTANCE);
 		return mine != null ? mine : Tessellator.INSTANCE;
 	}

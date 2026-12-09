@@ -30,6 +30,11 @@ import java.nio.ByteBuffer;
  */
 public final class Mipmaps {
 	private static final int VISIBLE = 26;   // 0.1 * 255
+	/**
+	 * What {@link #build} returns for anything up to a few tiles, which is every animated texture, every
+	 * tick: a direct buffer apiece was most of what that cost. Render thread only, like the atlas itself.
+	 */
+	private static ByteBuffer scratch = ByteBuffer.allocateDirect(64 * 64 * 4);
 
 	private Mipmaps() {
 	}
@@ -48,7 +53,8 @@ public final class Mipmaps {
 
 	/**
 	 * Level {@code level} over the rectangle {@code x, y, w, h} given in level-0 texels, as RGBA rows
-	 * top first. Returns the rectangle in that level's texels through {@code out} (x, y, w, h).
+	 * top first. Returns the rectangle in that level's texels through {@code out} (x, y, w, h). The
+	 * buffer is only good until the next call.
 	 */
 	static ByteBuffer build(byte[] base, int width, int level, int tile, int x, int y, int w, int h, int[] out) {
 		int s = 1 << level;
@@ -57,17 +63,26 @@ public final class Mipmaps {
 		out[1] = ly;
 		out[2] = lw;
 		out[3] = lh;
-		ByteBuffer result = ByteBuffer.allocateDirect(lw * lh * 4);
+		ByteBuffer result;
+		if (lw * lh * 4 > scratch.capacity()) {
+			result = ByteBuffer.allocateDirect(lw * lh * 4);
+		} else {
+			result = scratch.clear().limit(lw * lh * 4);
+			for (int i = 0; i < lw * lh * 4; i += 4) {
+				result.putInt(i, 0);
+			}
+		}
 		boolean[] coloured = new boolean[lw * lh];
 		int[] counts = new int[lw * lh];
 		// A modded atlas is mostly unused: 4096 x 4096 with a few hundred tiles drawn on. A tile with no
 		// alpha anywhere stays the zeroes the buffer starts as, and costs one look at its alpha.
-		int across = Math.max(1, width / tile), tileL = Math.max(1, tile >> level);
-		byte[] blank = new byte[across * Math.max(1, base.length / 4 / width / tile)];   // 0 unknown, 1 blank, 2 not
+		// Blankness is kept for the tiles the rectangle touches only: bx, by is the first, across how many a row.
+		int tileL = Math.max(1, tile >> level), bx = lx / tileL, by = ly / tileL, across = (lx + lw - 1) / tileL - bx + 1;
+		byte[] blank = new byte[across * ((ly + lh - 1) / tileL - by + 1)];   // 0 unknown, 1 blank, 2 not
 		for (int ty = 0; ty < lh; ty++) {
 			for (int tx = 0; tx < lw; tx++) {
-				int at = (ly + ty) / tileL * across + (lx + tx) / tileL;
-				if (at < blank.length && (blank[at] == 0 ? blank[at] = blank(base, width, tile, at % across, at / across) : blank[at]) == 1) {
+				int at = ((ly + ty) / tileL - by) * across + (lx + tx) / tileL - bx;
+				if ((blank[at] == 0 ? blank[at] = blank(base, width, tile, (lx + tx) / tileL, (ly + ty) / tileL) : blank[at]) == 1) {
 					tx = ((lx + tx) / tileL + 1) * tileL - lx - 1;   // on to the next tile
 					continue;
 				}
@@ -105,7 +120,7 @@ public final class Mipmaps {
 		if (level > 0) {
 			keepShare(result, counts, lx, ly, lw, lh, tileL, s * s);
 		}
-		spread(result, coloured, blank, across, lx, ly, lw, lh, tileL);
+		spread(result, coloured, blank, across, bx, by, lx, ly, lw, lh, tileL);
 		return result;
 	}
 
@@ -143,8 +158,11 @@ public final class Mipmaps {
 		}
 	}
 
-	/** 1 when a tile of level 0 has no alpha at all, 2 otherwise. */
+	/** 1 when a tile of level 0 has no alpha at all, 2 otherwise, and for a part tile at the atlas's edge. */
 	private static byte blank(byte[] base, int width, int tile, int tileX, int tileY) {
+		if ((tileX + 1) * tile > width || (tileY + 1) * tile > base.length / 4 / width) {
+			return 2;
+		}
 		for (int y = tileY * tile; y < (tileY + 1) * tile; y++) {
 			for (int i = (y * width + tileX * tile) * 4 + 3, end = i + tile * 4; i < end; i += 4) {
 				if (base[i] != 0) {
@@ -160,14 +178,14 @@ public final class Mipmaps {
 	 * a time until its tile is full. Neighbours are the four beside it, in the same tile only: the
 	 * next tile is another texture. A tile with nothing visible in it is left as it is.
 	 */
-	private static void spread(ByteBuffer rgba, boolean[] coloured, byte[] blank, int across, int lx, int ly, int lw, int lh, int tile) {
+	private static void spread(ByteBuffer rgba, boolean[] coloured, byte[] blank, int across, int bx, int by, int lx, int ly, int lw,
+			int lh, int tile) {
 		// The ring to fill next: empty texels beside a coloured one. Filling it makes the ring after.
 		int[] ring = new int[64], next = new int[64], colours = new int[64];
 		int count = 0;
 		boolean[] queued = new boolean[coloured.length];
 		for (int i = 0; i < coloured.length; i++) {
-			int at = (ly + i / lw) / tile * across + (lx + i % lw) / tile;
-			if (at < blank.length && blank[at] == 1) {
+			if (blank[((ly + i / lw) / tile - by) * across + (lx + i % lw) / tile - bx] == 1) {
 				i = Math.min(coloured.length, (i / lw) * lw + ((lx + i % lw) / tile + 1) * tile - lx) - 1;   // on to the next tile
 				continue;
 			}

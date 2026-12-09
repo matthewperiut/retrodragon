@@ -28,11 +28,23 @@ public final class Terrain {
 	public interface Section {
 		Mesh retrodragon$mesh();
 
+		/** A change is about to mark this section dirty: see {@link Batch#touch}. */
+		void retrodragon$touch();
+
+		/** A mesh of it is finished, whether or not it goes on screen yet. */
+		void retrodragon$landed(Mesher.Result result);
+
 		/** Meshed at least once since it last moved, so a change to it is a change the player can see. */
 		boolean retrodragon$built();
 
-		/** Sends the section to the background mesher; false if it is already there. */
-		boolean retrodragon$queue();
+		/** Changed while on screen: its next mesh is in a {@link Batch}. */
+		boolean retrodragon$changed();
+
+		/**
+		 * Sends the section to the background mesher; false if it is already there, or the mesher is full and
+		 * it is not {@code urgent}: changed on screen, which goes ahead of everything else.
+		 */
+		boolean retrodragon$queue(boolean urgent);
 
 		void retrodragon$meshNow();
 
@@ -43,7 +55,7 @@ public final class Terrain {
 	private static final int QUARANTINE = 4;
 	private static final int MAX_SLOTS = 65536;
 
-	private static long buffer;
+	private static long buffer, rects;   // vertices, and a rectangle of the atlas for every four of them
 	private static int capacity;                                           // in vertices
 	private static final TreeMap<Integer, Integer> FREE = new TreeMap<>();   // first vertex -> length
 	private static final ArrayDeque<int[]> RETIRED = new ArrayDeque<>();     // first, length, frame
@@ -66,7 +78,8 @@ public final class Terrain {
 			RETIRED.add(new int[] { mesh.first[layer], mesh.quads[layer] * 4, frame });
 			mesh.quads[layer] = 0;
 		}
-		int count = vertices == null ? 0 : vertices.remaining() / Gpu.TERRAIN_VERTEX;
+		// What the mesher hands over: every quad's four vertices, then every quad's rectangle.
+		int count = vertices == null ? 0 : vertices.remaining() / Gpu.TERRAIN_QUAD * 4;
 		if (count > 0 && mesh.slot < 0) {
 			mesh.slot = FREE_SLOTS.isEmpty() ? slots < MAX_SLOTS ? slots++ : -1 : FREE_SLOTS.pop();
 		}
@@ -83,6 +96,8 @@ public final class Terrain {
 		}
 		staging.clear().put(0, vertices, vertices.position(), bytes).limit(bytes);
 		Gpu.I.bufUpload(buffer, (long) first * Gpu.TERRAIN_VERTEX, staging);
+		staging.clear().put(0, vertices, vertices.position() + bytes, count / 4 * Gpu.TERRAIN_RECT).limit(count / 4 * Gpu.TERRAIN_RECT);
+		Gpu.I.bufUpload(rects, (long) first / 4 * Gpu.TERRAIN_RECT, staging);
 		mesh.first[layer] = first;
 		mesh.quads[layer] = count / 4;
 	}
@@ -112,10 +127,14 @@ public final class Terrain {
 		}
 		int grown = Math.max(Math.max(capacity * 2, 1 << 18), capacity + count);
 		long bigger = Gpu.I.bufCreate((long) grown * Gpu.TERRAIN_VERTEX);
+		long biggerRects = Gpu.I.bufCreate((long) grown / 4 * Gpu.TERRAIN_RECT);
 		if (buffer != 0L) {
 			Gpu.I.bufCopy(buffer, bigger, (long) capacity * Gpu.TERRAIN_VERTEX);
+			Gpu.I.bufCopy(rects, biggerRects, (long) capacity / 4 * Gpu.TERRAIN_RECT);
 			Gpu.I.bufDelete(buffer);
+			Gpu.I.bufDelete(rects);
 		}
+		rects = biggerRects;
 		release(capacity, grown - capacity);
 		buffer = bigger;
 		capacity = grown;
@@ -132,6 +151,19 @@ public final class Terrain {
 			length += FREE.remove(after.getKey());
 		}
 		FREE.put(first, length);
+	}
+
+	/** Quads in the sections' meshes right now, and the arena's size in bytes, for the self-test's log. */
+	public static String stats() {
+		long free = 0;
+		for (int length : FREE.values()) {
+			free += length;
+		}
+		for (int[] range : RETIRED) {
+			free += range[1];
+		}
+		return String.format("%d quads in the arena (%.1f MB of %.1f MB)", (capacity - free) / 4,
+			(capacity - free) / 4 * (double) Gpu.TERRAIN_QUAD / (1 << 20), capacity / 4 * (double) Gpu.TERRAIN_QUAD / (1 << 20));
 	}
 
 	/** Once a frame: ranges freed long enough ago become reusable. */
@@ -178,7 +210,7 @@ public final class Terrain {
 	/** The last {@link #draw} again, under whatever GL state is current now. */
 	public static void redraw() {
 		if (lastDraws > 0) {
-			Gl.drawTerrain(buffer, drawQuads, drawFirst, lastDraws, offsets.limit(Math.max(slots, 1) * 4).position(0),
+			Gl.drawTerrain(buffer, rects, drawQuads, drawFirst, lastDraws, offsets.limit(Math.max(slots, 1) * 4).position(0),
 				lastDaylight);
 		}
 	}

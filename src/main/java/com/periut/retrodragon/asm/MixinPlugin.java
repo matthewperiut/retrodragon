@@ -60,6 +60,11 @@ public class MixinPlugin implements IMixinConfigPlugin {
 
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+		if (mixinClassName.endsWith(".HeldItemGapMixin")) {
+			// StationAPI's arsenic renderer replaces renderItem, and Mixin refuses to inject into a
+			// method another mixin merged in, even with require = 0.
+			return !FabricLoader.getInstance().isModLoaded("station-renderer-arsenic");
+		}
 		if (!mixinClassName.contains(".mixin.stapi.")) {
 			return true;
 		}

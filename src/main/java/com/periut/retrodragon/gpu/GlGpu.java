@@ -39,6 +39,8 @@ public final class GlGpu extends Gpu {
 	private ByteBuffer streamMap, scratchMap;
 	private long terrainBuffer;
 	private final int quadIndices = glGenBuffers(), offsetBuffer = glGenBuffers(), offsetTexture = glGenTextures();
+	private final int rectTexture = glGenTextures();
+	private long rectBuffer;
 	private int quadCapacity;
 	private IntBuffer counts = BufferUtils.createIntBuffer(1024), bases = BufferUtils.createIntBuffer(1024);
 	private PointerBuffer starts = BufferUtils.createPointerBuffer(1024);
@@ -89,6 +91,7 @@ public final class GlGpu extends Gpu {
 		glUseProgram(program);
 		glUniform1i(glGetUniformLocation(program, "tex"), 0);
 		glUniform1i(glGetUniformLocation(program, "offsets"), 1);
+		glUniform1i(glGetUniformLocation(program, "rects"), 2);
 		uniformLocation[index] = glGetUniformLocation(program, "u");
 		programUniforms[index][0] = Float.NaN;
 		return program;
@@ -389,7 +392,7 @@ public final class GlGpu extends Gpu {
 	}
 
 	@Override
-	public void drawTerrain(long buf, int[] quads, int[] firsts, int draws, FloatBuffer offsets,
+	public void drawTerrain(long buf, long rects, int[] quads, int[] firsts, int draws, FloatBuffer offsets,
 			long state, long tex, int sampler, float[] uniforms) {
 		if (draws == 0) {
 			return;
@@ -401,9 +404,16 @@ public final class GlGpu extends Gpu {
 			attribute(0, 3, GL_SHORT, false, TERRAIN_VERTEX, 0);
 			glEnableVertexAttribArray(3);
 			glVertexAttribIPointer(3, 1, GL_UNSIGNED_SHORT, TERRAIN_VERTEX, 6);
-			attribute(1, 2, GL_UNSIGNED_SHORT, true, TERRAIN_VERTEX, 8);
+			attribute(1, 2, GL_UNSIGNED_SHORT, false, TERRAIN_VERTEX, 8);
 			attribute(2, 4, GL_UNSIGNED_BYTE, true, TERRAIN_VERTEX, 12);
 			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, quadIndices);
+		}
+		if (rects != rectBuffer) {
+			rectBuffer = rects;
+			glActiveTexture(GL_TEXTURE2);
+			glBindTexture(GL_TEXTURE_BUFFER, rectTexture);
+			glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA16, (int) rects);
+			glActiveTexture(GL_TEXTURE0);
 		}
 		if (draws > counts.capacity()) {
 			counts = BufferUtils.createIntBuffer(draws * 2);
@@ -467,6 +477,9 @@ public final class GlGpu extends Gpu {
 
 	@Override
 	public void bufDelete(long buf) {
+		if (rectBuffer == buf) {
+			rectBuffer = 0L;
+		}
 		if (terrainBuffer == buf) {
 			terrainBuffer = 0L;
 		}
@@ -545,9 +558,9 @@ public final class GlGpu extends Gpu {
 
 	private static final String VERTEX_SHADER = """
 		layout(location = 0) in vec3 aPosition; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aColor;
-		out vec4 vColor; out vec2 vUv; out vec3 vEye;
+		out vec4 vColor; out vec2 vUv; out vec3 vEye; flat out vec4 vRect;
 		void main() {
-			vEye = aPosition; vColor = aColor; vUv = aUv;
+			vEye = aPosition; vColor = aColor; vUv = aUv; vRect = vec4(0.0, 0.0, 1.0, 1.0);
 			gl_Position = mat4(u[0], u[1], u[2], u[3]) * vec4(aPosition, 1.0);
 		}
 		""";
@@ -555,39 +568,54 @@ public final class GlGpu extends Gpu {
 	private static final String TERRAIN_SHADER = """
 		layout(location = 0) in vec3 aPosition; layout(location = 1) in vec2 aUv; layout(location = 2) in vec4 aColor;
 		layout(location = 3) in int aSlot;
-		uniform samplerBuffer offsets;
-		out vec4 vColor; out vec2 vUv; out vec3 vEye;
+		uniform samplerBuffer offsets, rects;
+		out vec4 vColor; out vec2 vUv; out vec3 vEye; flat out vec4 vRect;
 		void main() {
 			vec4 eye = mat4(u[4], u[5], u[6], u[7]) * vec4(aPosition * (1.0 / 1024.0) + texelFetch(offsets, aSlot).xyz, 1.0);
-			vEye = eye.xyz; vColor = vec4(aColor.rgb * max(u[10].z, aColor.a), 1.0); vUv = aUv;
+			vEye = eye.xyz; vColor = vec4(aColor.rgb * max(u[10].z, aColor.a), 1.0);
+			vUv = aUv * (1.0 / 2048.0); vRect = texelFetch(rects, gl_VertexID >> 2);
 			gl_Position = mat4(u[0], u[1], u[2], u[3]) * eye;
 		}
 		""";
 
 	private static final String FRAGMENT_SHADER = """
-		in vec4 vColor; in vec2 vUv; in vec3 vEye;
+		in vec4 vColor; in vec2 vUv; in vec3 vEye; flat in vec4 vRect;
 		uniform sampler2D tex;
 		out vec4 color;
 		void main() {
 			vec4 c = vColor;
-			if (u[10].y > 0.5) {
+			if (u[10].y > 0.5 && u[11].w > 0.0) {
+				// Terrain. vRect is the quad's rectangle of the atlas and vUv where the pixel is in it,
+				// 0 to 1 across one block; a merged quad runs on to N, and the rectangle repeats once a
+				// block. The block the pixel is in is the whole part, with a block's far edge (exactly 1)
+				// counted as still that block's, and a hair's slack so rounding at a quad's last edge
+				// cannot start a block that is not there.
+				vec2 size = vRect.zw - vRect.xy;
+				vec2 at = vRect.xy + clamp(vUv - max(ceil(vUv - 1e-4) - 1.0, 0.0), 0.0, 1.0) * size;
+				// Mip level from the unwrapped coordinate: the wrapped one jumps a whole rectangle between
+				// two pixels at every repeat, which reads as "far away" and draws a line of the last level.
+				vec2 dx = dFdx(vUv) * size, dy = dFdy(vUv) * size;
 				if (u[11].z > 0.5) {
-					// RGSS: four samples on a rotated grid inside the pixel, each kept on the atlas tile
-					// the pixel's centre is on. At a grazing angle a pixel spans many texels, and
-					// unclamped samples reach the neighbouring tiles: water sits among purple placeholders.
-					vec2 dx = dFdx(vUv), dy = dFdy(vUv), edge = 0.5 / vec2(textureSize(tex, 0));
-					float tile = u[11].w > 0.0 ? u[11].w : 1.0 / 16.0;
-					vec2 lo = floor(vUv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
-					// One level sharper than the GPU picks: four samples do the smoothing the coarser level would.
-					vec4 t0 = texture(tex, clamp(vUv + dx * 0.125 + dy * 0.375, lo, hi), -1.0), t1 = texture(tex, clamp(vUv - dx * 0.375 + dy * 0.125, lo, hi), -1.0),
-						t2 = texture(tex, clamp(vUv + dx * 0.375 - dy * 0.125, lo, hi), -1.0), t3 = texture(tex, clamp(vUv - dx * 0.125 - dy * 0.375, lo, hi), -1.0);
+					// RGSS: four samples on a rotated grid inside the pixel, each kept on the rectangle,
+					// and on the block, the pixel's centre is on. At a grazing angle a pixel spans many
+					// texels, and unclamped samples reach the atlas's neighbouring sprites: water sits
+					// among purple placeholders, and beside a transparent sprite the pixel is cut away.
+					vec2 edge = 0.5 / vec2(textureSize(tex, 0)), mid = 0.5 * (vRect.xy + vRect.zw);
+					vec2 lo = min(vRect.xy + edge, mid), hi = max(vRect.zw - edge, mid);
+					// One level sharper than the GPU picks (half the gradient): four samples do the smoothing
+					// the coarser level would.
+					vec2 hx = dx * 0.5, hy = dy * 0.5;
+					vec4 t0 = textureGrad(tex, clamp(at + dx * 0.125 + dy * 0.375, lo, hi), hx, hy), t1 = textureGrad(tex, clamp(at - dx * 0.375 + dy * 0.125, lo, hi), hx, hy),
+						t2 = textureGrad(tex, clamp(at + dx * 0.375 - dy * 0.125, lo, hi), hx, hy), t3 = textureGrad(tex, clamp(at - dx * 0.125 - dy * 0.375, lo, hi), hx, hy);
 					// Colour weighted by alpha: a sample that lands on a transparent texel adds no colour,
 					// only less coverage. A plain mean pulls in whatever is stored there, black or white.
 					float cover = t0.a + t1.a + t2.a + t3.a;
 					c *= vec4((t0.rgb * t0.a + t1.rgb * t1.a + t2.rgb * t2.a + t3.rgb * t3.a) / max(cover, 1e-4), cover * 0.25);
 				} else {
-					c *= texture(tex, vUv);
+					c *= textureGrad(tex, at, dx, dy);
 				}
+			} else if (u[10].y > 0.5) {
+				c *= texture(tex, vUv);
 			}
 			if (c.a <= u[10].x) discard;
 			float mode = u[9].w;

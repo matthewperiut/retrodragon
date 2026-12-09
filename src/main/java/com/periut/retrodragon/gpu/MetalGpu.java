@@ -128,9 +128,9 @@ public final class MetalGpu extends Gpu {
 		fragmentMain = send(library, "newFunctionWithName:", ObjC.string("fragmentMain"));
 		postVertex = send(library, "newFunctionWithName:", ObjC.string("postVertex"));
 		postFragment = send(library, "newFunctionWithName:", ObjC.string("postFragment"));
-		// MTLVertexFormat: float3 30, float2 29, uchar4Normalized 9, short4 18, ushort2Normalized 19
+		// MTLVertexFormat: float3 30, float2 29, uchar4Normalized 9, short4 18, ushort2 13
 		vertexLayout = layout(VERTEX, 30, 0, 29, 12, 9, 20);
-		terrainLayout = layout(TERRAIN_VERTEX, 18, 0, 19, 8, 9, 12);
+		terrainLayout = layout(TERRAIN_VERTEX, 18, 0, 13, 8, 9, 12);
 
 		white = texCreate(1, 1);
 		ByteBuffer pixel = ByteBuffer.allocateDirect(4).putInt(0, -1);
@@ -618,7 +618,7 @@ public final class MetalGpu extends Gpu {
 	}
 
 	@Override
-	public void drawTerrain(long buf, int[] quads, int[] bases, int draws, FloatBuffer offsets,
+	public void drawTerrain(long buf, long rects, int[] quads, int[] bases, int draws, FloatBuffer offsets,
 			long state, long tex, int sampler, float[] uniforms) {
 		if (draws == 0 || !pass()) {
 			return;
@@ -640,6 +640,7 @@ public final class MetalGpu extends Gpu {
 		stream.bytes.asFloatBuffer().put(at / 4, offsets, offsets.position(), offsets.remaining());
 		bind(true, state, tex, sampler, uniforms);
 		send(encoder, SET_VERTEX_BUFFER, stream.buffer, at, 2);
+		send(encoder, SET_VERTEX_BUFFER, rects, 0, 3);
 		send(encoder, SET_VERTEX_BUFFER, boundBuffer = buf, 0, 0);
 		for (int i = 0; i < draws; i++) {
 			send(encoder, DRAW_INDEXED, 3, quads[i] * 6L, 1, quadIndices, 0, 1, bases[i], 0);
@@ -767,7 +768,7 @@ public final class MetalGpu extends Gpu {
 		#include <metal_stdlib>
 		using namespace metal;
 		struct Uniforms { float4x4 proj; float4x4 view; float4 fogColor; float4 fog; float4 misc; float4 offset; };
-		struct Varyings { float4 position [[position]]; float4 color; float2 uv; float3 eye; };
+		struct Varyings { float4 position [[position]]; float4 color; float2 uv; float3 eye; float4 rect [[flat]]; };
 		struct Vertex { float3 position [[attribute(0)]]; float2 uv [[attribute(1)]]; float4 color [[attribute(2)]]; };
 		struct TerrainVertex { float4 position [[attribute(0)]]; float2 uv [[attribute(1)]]; float4 color [[attribute(2)]]; };
 
@@ -778,6 +779,7 @@ public final class MetalGpu extends Gpu {
 			out.color = color;
 			out.uv = uv;
 			out.eye = eye.xyz;
+			out.rect = float4(0.0, 0.0, 1.0, 1.0);
 			return out;
 		}
 
@@ -785,33 +787,45 @@ public final class MetalGpu extends Gpu {
 			return project(float4(in.position, 1.0), in.color, in.uv, u);
 		}
 
-		vertex Varyings terrainMain(TerrainVertex in [[stage_in]], constant Uniforms& u [[buffer(1)]],
-				const device float4* offsets [[buffer(2)]]) {
+		vertex Varyings terrainMain(TerrainVertex in [[stage_in]], uint id [[vertex_id]], constant Uniforms& u [[buffer(1)]],
+				const device float4* offsets [[buffer(2)]], const device ushort* rects [[buffer(3)]]) {
 			float3 origin = offsets[int(in.position.w) & 0xFFFF].xyz;
 			float4 eye = u.view * float4(in.position.xyz * (1.0 / 1024.0) + origin, 1.0);
-			return project(eye, float4(in.color.rgb * max(u.misc.z, in.color.a), 1.0), in.uv, u);
+			Varyings out = project(eye, float4(in.color.rgb * max(u.misc.z, in.color.a), 1.0), in.uv * (1.0 / 2048.0), u);
+			// The quad's rectangle of the atlas: four unorm16 for every four vertices.
+			uint quad = (id >> 2) * 4;
+			out.rect = float4(rects[quad], rects[quad + 1], rects[quad + 2], rects[quad + 3]) * (1.0 / 65535.0);
+			return out;
 		}
 
 		fragment float4 fragmentMain(Varyings in [[stage_in]], constant Uniforms& u [[buffer(1)]],
 				texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
 			float4 c = in.color;
-			if (u.misc.y > 0.5) {
+			float2 uvdx = dfdx(in.uv), uvdy = dfdy(in.uv);
+			if (u.misc.y > 0.5 && u.offset.w > 0.0) {
+				// Terrain: the quad's rectangle of the atlas, repeated once a block, with the mip level
+				// taken from the unwrapped coordinate. The GL fragment shader in GlGpu explains it.
+				float2 size = in.rect.zw - in.rect.xy;
+				float2 at = in.rect.xy + clamp(in.uv - max(ceil(in.uv - 1e-4) - 1.0, float2(0.0)), float2(0.0), float2(1.0)) * size;
+				float2 dx = uvdx * size, dy = uvdy * size;
 				if (u.offset.z > 0.5) {
-					// RGSS: four samples on a rotated grid inside the pixel, each kept on the atlas tile the
-					// pixel's centre is on, so a pixel spanning many texels cannot reach a neighbouring tile.
-					float2 dx = dfdx(in.uv), dy = dfdy(in.uv), edge = 0.5 / float2(tex.get_width(), tex.get_height());
-					float tile = u.offset.w > 0.0 ? u.offset.w : 1.0 / 16.0;
-					float2 lo = floor(in.uv / tile) * tile + edge, hi = lo + tile - 2.0 * edge;
-					// One level sharper than the GPU picks: four samples do the smoothing the coarser level would.
-					float4 t0 = tex.sample(smp, clamp(in.uv + dx * 0.125 + dy * 0.375, lo, hi), bias(-1.0)), t1 = tex.sample(smp, clamp(in.uv - dx * 0.375 + dy * 0.125, lo, hi), bias(-1.0)),
-						t2 = tex.sample(smp, clamp(in.uv + dx * 0.375 - dy * 0.125, lo, hi), bias(-1.0)), t3 = tex.sample(smp, clamp(in.uv - dx * 0.125 - dy * 0.375, lo, hi), bias(-1.0));
+					// RGSS: four samples on a rotated grid inside the pixel, each kept on the rectangle, and
+					// the block, the pixel's centre is on, so none can reach a neighbouring sprite.
+					float2 edge = 0.5 / float2(tex.get_width(), tex.get_height()), mid = 0.5 * (in.rect.xy + in.rect.zw);
+					float2 lo = min(in.rect.xy + edge, mid), hi = max(in.rect.zw - edge, mid);
+					// One level sharper than the GPU picks (half the gradient): four samples do the smoothing the coarser level would.
+					float2 hx = dx * 0.5, hy = dy * 0.5;
+					float4 t0 = tex.sample(smp, clamp(at + dx * 0.125 + dy * 0.375, lo, hi), gradient2d(hx, hy)), t1 = tex.sample(smp, clamp(at - dx * 0.375 + dy * 0.125, lo, hi), gradient2d(hx, hy)),
+						t2 = tex.sample(smp, clamp(at + dx * 0.375 - dy * 0.125, lo, hi), gradient2d(hx, hy)), t3 = tex.sample(smp, clamp(at - dx * 0.125 - dy * 0.375, lo, hi), gradient2d(hx, hy));
 					// Colour weighted by alpha: a sample that lands on a transparent texel adds no colour,
 					// only less coverage. A plain mean pulls in whatever is stored there, black or white.
 					float cover = t0.a + t1.a + t2.a + t3.a;
 					c *= float4((t0.rgb * t0.a + t1.rgb * t1.a + t2.rgb * t2.a + t3.rgb * t3.a) / max(cover, 1e-4), cover * 0.25);
 				} else {
-					c *= tex.sample(smp, in.uv);
+					c *= tex.sample(smp, at, gradient2d(dx, dy));
 				}
+			} else if (u.misc.y > 0.5) {
+				c *= tex.sample(smp, in.uv);
 			}
 			if (c.a <= u.misc.x) discard_fragment();
 			float mode = u.fog.w;

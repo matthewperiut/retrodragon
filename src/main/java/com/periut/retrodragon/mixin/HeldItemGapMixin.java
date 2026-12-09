@@ -21,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 @Mixin(HeldItemRenderer.class)
 public class HeldItemGapMixin {
 	@ModifyConstant(method = "renderItem(Lnet/minecraft/entity/LivingEntity;Lnet/minecraft/item/ItemStack;)V",
-		constant = @Constant(floatValue = 15.99F), require = 0)
+		constant = @Constant(floatValue = 15.99F), require = 0) // skipped under StationAPI arsenic: see MixinPlugin
 	private float retrodragon$wholeIcon(float zoomed) {
 		return 16.0F;
 	}

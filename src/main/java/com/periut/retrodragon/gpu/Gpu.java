@@ -34,14 +34,25 @@ public abstract class Gpu {
 	public static final int U_FOG = 36;
 	/** alpha-test reference (negative = off), textured (0/1), terrain daylight, unused. */
 	public static final int U_MISC = 40;
-	/** polygon offset factor and units (not read by any shader); RGSS on terrain (0/1), atlas tile size in uv. */
+	/** polygon offset factor and units (not read by any shader); RGSS on terrain (0/1), atlas tile size in uv (above 0 only while terrain is drawn). */
 	public static final int U_OFFSET = 44;
 	public static final int U_SIZE = 48;
 
 	/** Bytes per immediate vertex: position f32x3, uv f32x2, colour rgba8. */
 	public static final int VERTEX = 24;
-	/** Bytes per terrain vertex: position i16x3 (1/1024 block), slot u16, uv u16x2, rgb + night u8. */
+	/**
+	 * Bytes per terrain vertex: position i16x3 (1/1024 block), slot u16, place in the quad's texture
+	 * rectangle u16x2 (1/2048 of the rectangle, so past 2048 on a merged quad), rgb + night u8.
+	 */
 	public static final int TERRAIN_VERTEX = 16;
+	/**
+	 * Bytes per terrain quad beside its four vertices: its rectangle of the atlas, min u v then max
+	 * u v, as unorm16x4. It lives in a buffer of its own, found by vertex number / 4, since all four
+	 * corners would only repeat it. See {@code terrain.Greedy}.
+	 */
+	public static final int TERRAIN_RECT = 8;
+	/** A meshed quad as the mesher hands it over: the vertices of all a layer's quads, then their rectangles. */
+	public static final int TERRAIN_QUAD = 4 * TERRAIN_VERTEX + TERRAIN_RECT;
 
 	/** GL blend factor to the 4-bit code the state word carries. */
 	public static int blendFactor(int gl) {
@@ -113,9 +124,10 @@ public abstract class Gpu {
 
 	/**
 	 * Indexed quads out of the terrain arena: draw {@code i} covers {@code quads[i]} quads starting
-	 * at vertex {@code bases[i]}. {@code offsets} holds one xyz_ per section slot, camera-relative.
+	 * at vertex {@code bases[i]}, with quad {@code bases[i] / 4}'s rectangle in {@code rects}.
+	 * {@code offsets} holds one xyz_ per section slot, camera-relative.
 	 */
-	public abstract void drawTerrain(long buf, int[] quads, int[] bases, int draws, FloatBuffer offsets,
+	public abstract void drawTerrain(long buf, long rects, int[] quads, int[] bases, int draws, FloatBuffer offsets,
 		long state, long tex, int sampler, float[] uniforms);
 
 	public abstract void destroy();

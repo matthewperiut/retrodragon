@@ -7,7 +7,7 @@ import com.periut.retrodragon.Settings;
  *
  * <p>Meant to be called by reflection: a stable class name, public static methods, and only JDK
  * types in the signatures. Every setter takes effect on the next frame and is saved to
- * {@code config/retrodragon.properties}. All of it is off by default, and render scale defaults to
+ * {@code config/retrodragon.properties}. All of it but greedy meshing is off by default, and render scale defaults to
  * the window's own resolution. With {@code backend=legacy} the game draws with its own renderer and
  * none of these do anything.
  */
@@ -22,6 +22,30 @@ public final class RetroSettings {
 
 	public static void setRgss(boolean enabled) {
 		Settings.setRgss(enabled);
+	}
+
+	/**
+	 * Greedy meshing: the faces of a flat wall of one block, lit alike, are drawn as one quad. On by
+	 * default; what is drawn is the same either way, with fewer vertices. Changing it re-meshes the world.
+	 */
+	public static boolean isGreedyMeshing() {
+		return Settings.greedy();
+	}
+
+	public static void setGreedyMeshing(boolean enabled) {
+		Settings.setGreedy(enabled);
+	}
+
+	/**
+	 * Fast text: strings are drawn in one batch instead of one display list per character. On by
+	 * default; turn it off when a font mod draws text its own way.
+	 */
+	public static boolean isFastText() {
+		return Settings.fastText();
+	}
+
+	public static void setFastText(boolean enabled) {
+		Settings.setFastText(enabled);
 	}
 
 	/** Mipmaps on the block atlas, built so that cutouts such as leaves keep their shape. */

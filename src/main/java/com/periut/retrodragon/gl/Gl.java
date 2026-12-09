@@ -57,6 +57,8 @@ public final class Gl {
 	private static boolean[] texAtlas = new boolean[256];
 	private static byte[][] texShadow = new byte[256][];
 	private static int[] texLevels = new int[256];
+	/** Per atlas: the tiles whose mip levels are behind level 0. They are rebuilt once, at the next terrain draw. */
+	private static java.util.BitSet[] texDirty = new java.util.BitSet[256];
 
 	// ---- the world target: world pixels per window pixel while the world is drawn offscreen ----
 	private static boolean worldTarget;
@@ -100,6 +102,11 @@ public final class Gl {
 		return STACK[1][TOP[1]];
 	}
 
+	/** Whether a glPushMatrix now would push the modelview matrix, as text drawing expects. */
+	static boolean modelviewPushable() {
+		return matrixMode == 0 && TOP[0] + 1 < STACK[0].length;
+	}
+
 	static float[] textureMatrix() {
 		return textureIdentity ? null : STACK[2][TOP[2]];
 	}
@@ -131,7 +138,7 @@ public final class Gl {
 	}
 
 	/** Terrain, under whatever state, texture and fog the game has set up for the layer. */
-	public static void drawTerrain(long buffer, int[] quads, int[] bases, int draws, FloatBuffer offsets, float daylight) {
+	public static void drawTerrain(long buffer, long rects, int[] quads, int[] bases, int draws, FloatBuffer offsets, float daylight) {
 		Batch.flush();
 		uniforms();
 		System.arraycopy(modelview(), 0, U, Gpu.U_VIEW, 16);
@@ -142,12 +149,15 @@ public final class Gl {
 		boolean filtered = com.periut.retrodragon.Settings.rgss() || (sampler() & Gpu.MIPMAP) != 0;
 		// The cutout layer, filtered: cut at one half. A filtered alpha is a share of samples that are
 		// visible, and beta's 0.1 draws the pixel when any one of them is, which fattens leaves and grass.
+		// A hair under one half, so exactly half is kept: where two cutouts meet edge to edge, as a
+		// cactus's sides do at its corners, a pixel on the seam has two of RGSS's four samples on each
+		// face, and cutting both opens a see-through slit down the seam.
 		if (filtered && (caps & Gpu.BLEND) == 0 && U[Gpu.U_MISC] >= 0.0F) {
-			U[Gpu.U_MISC] = Math.max(U[Gpu.U_MISC], 0.5F);
+			U[Gpu.U_MISC] = Math.max(U[Gpu.U_MISC], 0.49F);
 		}
 		U[Gpu.U_OFFSET + 2] = com.periut.retrodragon.Settings.rgss() ? 1.0F : 0.0F;
 		U[Gpu.U_OFFSET + 3] = texWidth[bound] > 0 ? (float) tileSize(bound) / texWidth[bound] : 1.0F / 16.0F;
-		Gpu.I.drawTerrain(buffer, quads, bases, draws, offsets, state(), texture(), sampler(), U);
+		Gpu.I.drawTerrain(buffer, rects, quads, bases, draws, offsets, state(), texture(), sampler(), U);
 		U[Gpu.U_OFFSET + 2] = U[Gpu.U_OFFSET + 3] = 0.0F;
 		System.arraycopy(IDENTITY, 0, U, Gpu.U_VIEW, 16);
 	}
@@ -174,11 +184,44 @@ public final class Gl {
 					ByteBuffer.allocateDirect(texShadow[name].length).put(0, texShadow[name]));
 				long start = System.nanoTime();
 				uploadLevels(name, 0, 0, texWidth[name], texHeight[name]);
+				texDirty[name] = null;
 				com.periut.retrodragon.RetroDragon.LOGGER.info("block atlas {}x{}: {} mip levels in {} ms",
 					texWidth[name], texHeight[name], levels, (System.nanoTime() - start) / 1000000L);
 			}
 		}
+		// With mipmaps off nothing reads the levels, so they wait, however long, for mipmaps to come back.
+		java.util.BitSet dirty = texDirty[name];
+		if (dirty != null && !dirty.isEmpty() && texLevels[name] > 1 && com.periut.retrodragon.Settings.mipmaps()) {
+			long start = STATS ? System.nanoTime() : 0L;
+			int tile = tileSize(name), across = (texWidth[name] + tile - 1) / tile, down = (texHeight[name] + tile - 1) / tile;
+			if (dirty.cardinality() == across * down) {
+				uploadLevels(name, 0, 0, texWidth[name], texHeight[name]);
+			} else {
+				for (int at = dirty.nextSetBit(0); at >= 0; at = dirty.nextSetBit(at)) {   // a row's run of tiles at a time
+					int end = Math.min(dirty.nextClearBit(at), (at / across + 1) * across);
+					uploadLevels(name, at % across * tile, at / across * tile, (end - at) * tile, tile);
+					statTiles += end - at;
+					at = end;
+				}
+			}
+			dirty.clear();
+			statNanos += STATS ? System.nanoTime() - start : 0L;
+		}
+		if (STATS && System.nanoTime() - statSince > 5_000_000_000L) {
+			com.periut.retrodragon.RetroDragon.LOGGER.info("atlas {}x{} tile {}: {} uploads, {} texels, {} tiles' mips rebuilt in {} ms, over {} s",
+				texWidth[name], texHeight[name], tileSize(name), statUploads, statTexels, statTiles, statNanos / 1000000L,
+				(System.nanoTime() - statSince) / 1000000000L);
+			statUploads = statTiles = 0;
+			statTexels = statNanos = 0L;
+			statSince = System.nanoTime();
+		}
 	}
+
+	/** {@code -Dretrodragon.atlasStats=true}: every five seconds, what was uploaded to the block atlas and what its mips cost. */
+	private static final boolean STATS = "true".equals(com.periut.retrodragon.RetroDragon.setting("atlasStats"));
+	private static int statUploads, statTiles;
+	private static long statTexels, statNanos, statSince = System.nanoTime();
+	private static Boolean arsenic;
 
 	private static java.lang.reflect.Field retroApiAtlasSize, retroApiSpriteSize;
 	private static boolean retroApiLooked;
@@ -209,7 +252,13 @@ public final class Gl {
 				retroApiAtlasSize = null;
 			}
 		}
-		return Math.max(1, texWidth[name] / 16);
+		// StationAPI stitches its own atlas, as big as the sprites need, out of 16 texel cells: a 2048
+		// atlas there is not 16 tiles of 128. Read as such, every animated sprite's upload rebuilt 64
+		// sprites' worth of mip levels, and RGSS sampled across the sprites of one "tile".
+		if (arsenic == null) {
+			arsenic = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("station-renderer-arsenic");
+		}
+		return arsenic ? Math.min(16, Math.max(1, texWidth[name] / 16)) : Math.max(1, texWidth[name] / 16);
 	}
 
 	/**
@@ -240,8 +289,20 @@ public final class Gl {
 		for (int row = 0; row < height; row++) {
 			rgba.get(rgba.position() + row * width * 4, shadow, ((y + row) * texWidth[name] + x) * 4, width * 4);
 		}
-		if (texLevels[name] > 1) {
-			uploadLevels(name, x, y, width, height);
+		if (STATS) {
+			statUploads++;
+			statTexels += (long) width * height;
+		}
+		if (texLevels[name] > 1 && width > 0 && height > 0) {
+			// Not rebuilt here: animated textures upload a tile each, every tick, and several ticks can
+			// pass in a frame. The levels are only looked at when terrain is drawn; see atlas().
+			int tile = tileSize(name), across = (texWidth[name] + tile - 1) / tile;
+			if (texDirty[name] == null) {
+				texDirty[name] = new java.util.BitSet();
+			}
+			for (int row = y / tile; row <= (y + height - 1) / tile; row++) {
+				texDirty[name].set(row * across + x / tile, row * across + (x + width - 1) / tile + 1);
+			}
 		}
 	}
 
@@ -393,7 +454,8 @@ public final class Gl {
 	}
 
 	public static void glTranslatef(float x, float y, float z) {
-		if (Lists.record(() -> glTranslatef(x, y, z))) {
+		if (Lists.recording()) {
+			Lists.record(new Lists.Translate(x, y, z));
 			return;
 		}
 		float[] m = matrix();
@@ -407,7 +469,7 @@ public final class Gl {
 	}
 
 	public static void glScalef(float x, float y, float z) {
-		if (Lists.record(() -> glScalef(x, y, z))) {
+		if (Lists.recording() && Lists.record(() -> glScalef(x, y, z))) {
 			return;
 		}
 		float[] m = matrix();
@@ -423,7 +485,7 @@ public final class Gl {
 	}
 
 	public static void glRotatef(float angle, float x, float y, float z) {
-		if (Lists.record(() -> glRotatef(angle, x, y, z))) {
+		if (Lists.recording() && Lists.record(() -> glRotatef(angle, x, y, z))) {
 			return;
 		}
 		float length = (float) Math.sqrt(x * x + y * y + z * z);
@@ -497,13 +559,13 @@ public final class Gl {
 	}
 
 	public static void glEnable(int cap) {
-		if (!Lists.record(() -> glEnable(cap))) {
+		if (!(Lists.recording() && Lists.record(() -> glEnable(cap)))) {
 			set(capability(cap), -1L);
 		}
 	}
 
 	public static void glDisable(int cap) {
-		if (!Lists.record(() -> glDisable(cap))) {
+		if (!(Lists.recording() && Lists.record(() -> glDisable(cap)))) {
 			set(capability(cap), 0L);
 		}
 	}
@@ -513,7 +575,7 @@ public final class Gl {
 	}
 
 	public static void glBlendFunc(int source, int destination) {
-		if (!Lists.record(() -> glBlendFunc(source, destination))) {
+		if (!(Lists.recording() && Lists.record(() -> glBlendFunc(source, destination)))) {
 			set(FACTORS, (long) Gpu.blendFactor(source) << Gpu.SRC_SHIFT | (long) Gpu.blendFactor(destination) << Gpu.DST_SHIFT);
 		}
 	}
@@ -737,8 +799,11 @@ public final class Gl {
 	}
 
 	public static void glColor4f(float r, float g, float b, float a) {
-		if (!Lists.record(() -> glColor4f(r, g, b, a))) {
-			color = channel(r) | channel(g) << 8 | channel(b) << 16 | channel(a) << 24;
+		int packed = channel(r) | channel(g) << 8 | channel(b) << 16 | channel(a) << 24;
+		if (Lists.recording()) {
+			Lists.record(new Lists.Color(packed));
+		} else {
+			color = packed;
 		}
 	}
 
@@ -763,7 +828,7 @@ public final class Gl {
 	}
 
 	public static void glNormal3f(float x, float y, float z) {
-		if (!Lists.record(() -> glNormal3f(x, y, z))) {
+		if (!(Lists.recording() && Lists.record(() -> glNormal3f(x, y, z)))) {
 			normalX = x;
 			normalY = y;
 			normalZ = z;
@@ -911,7 +976,7 @@ public final class Gl {
 	}
 
 	public static void glCallList(int list) {
-		if (!Lists.record(() -> glCallList(list))) {
+		if (!(Lists.recording() && Lists.record(() -> glCallList(list)))) {
 			Lists.call(list);
 		}
 	}
@@ -937,6 +1002,7 @@ public final class Gl {
 			texAtlas = Arrays.copyOf(texAtlas, nextTexture * 2);
 			texShadow = Arrays.copyOf(texShadow, nextTexture * 2);
 			texLevels = Arrays.copyOf(texLevels, nextTexture * 2);
+			texDirty = Arrays.copyOf(texDirty, nextTexture * 2);
 		}
 		texSampler[nextTexture] = Gpu.MAG_LINEAR | Gpu.MIN_LINEAR;
 		return nextTexture++;
@@ -957,6 +1023,7 @@ public final class Gl {
 			texAtlas[name] = false;
 			texShadow[name] = null;
 			texLevels[name] = 0;
+			texDirty[name] = null;
 		}
 	}
 
@@ -967,7 +1034,7 @@ public final class Gl {
 	}
 
 	public static void glBindTexture(int target, int name) {
-		if (target != 0x0DE1 || Lists.record(() -> glBindTexture(target, name)) || name == bound) {
+		if (target != 0x0DE1 || Lists.recording() && Lists.record(() -> glBindTexture(target, name)) || name == bound) {
 			return;
 		}
 		Batch.flush();
@@ -1034,6 +1101,7 @@ public final class Gl {
 			if (texAtlas[bound]) {   // a new size: the copy starts over, and the levels are rebuilt at the next terrain draw
 				texShadow[bound] = new byte[width * height * 4];
 				texLevels[bound] = 0;
+				texDirty[bound] = null;
 			}
 		}
 		if (pixels != null) {

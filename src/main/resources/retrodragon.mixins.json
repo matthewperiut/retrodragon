@@ -18,6 +18,7 @@
     "ResourceDownloadThreadMixin",
     "ScreenClipboardMixin",
     "TessellatorMixin",
+    "TextRendererMixin",
     "Vec3dCacheMixin",
     "WorldCollisionLockMixin",
     "WorldRegionMixin",

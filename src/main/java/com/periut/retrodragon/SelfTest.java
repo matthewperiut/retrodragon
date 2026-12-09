@@ -64,6 +64,14 @@ public final class SelfTest {
 			lastReport = now;
 		}
 		double seconds = (now - started) / 1.0e9;
+		if (TextBench.ENABLED && client.player != null && step == 2) {
+			TextBench.frame(client);
+			return;
+		}
+		if (SCENE && client.player != null && step == 2) {
+			scene(client, now);
+			return;
+		}
 		if (FLY && client.player != null && step == 2) {
 			fly(client, seconds, now);
 		}
@@ -93,6 +101,8 @@ public final class SelfTest {
 			});
 			case 2 -> at(seconds, 4.0 + WORLD, () -> {
 				reportFlight();
+				RetroDragon.LOGGER.info("self-test: {}; {}", com.periut.retrodragon.terrain.Mesher.stats(),
+					com.periut.retrodragon.terrain.Terrain.stats());
 				capture(client, "day");
 			});
 			case 3 -> at(seconds, 4.5 + WORLD, () -> client.world.setTime(18000L));
@@ -171,6 +181,150 @@ public final class SelfTest {
 			});
 			default -> {
 			}
+		}
+	}
+
+	/**
+	 * {@code retrodragon.test.scene=true}: instead of looking around, build a closed, glowstone-lit room
+	 * of flat walls (plain stone, stripes of other blocks, ores set into stone, a floor with the blocks
+	 * that are never merged standing on it) and photograph it from fixed places, then its roof from
+	 * above by day and by night. Nothing in view moves, so two runs that differ in one setting -- greedy
+	 * meshing above all -- can be compared pixel for pixel. {@code retrodragon.test.ao=false} turns
+	 * smooth lighting off for the run.
+	 */
+	private static final boolean SCENE = "true".equals(RetroDragon.setting("test.scene"));
+	private static final float[][] VIEWS = {
+		// x, y, z from the room's corner; yaw, pitch; 1 for night
+		{ 17.5F, 6.0F, 20.5F, 180.0F, 0.0F, 0 },     // the plain stone wall, square on
+		{ 17.5F, 6.0F, 14.5F, 0.0F, 0.0F, 0 },       // ores in stone
+		{ 20.5F, 6.0F, 17.5F, 90.0F, 0.0F, 0 },      // stripes
+		{ 14.5F, 6.0F, 17.5F, 270.0F, 0.0F, 0 },     // stripes with ores
+		{ 30.5F, 6.0F, 1.2F, 90.0F, 3.0F, 0 },       // along the stone wall, grazing
+		{ 3.5F, 3.2F, 3.5F, 315.0F, 8.0F, 0 },       // across the floor from a corner
+		{ 17.5F, 9.5F, 17.5F, 40.0F, 60.0F, 0 },     // down at the floor
+		{ 17.5F, 3.0F, 17.5F, 130.0F, -55.0F, 0 },   // up at the ceiling
+		{ 17.5F, 25.0F, 17.5F, 0.0F, 90.0F, 0 },     // the roof from above, in daylight
+		{ 17.5F, 25.0F, 17.5F, 0.0F, 90.0F, 1 },     // and at night
+		{ 17.5F, 19.0F, -4.5F, 0.0F, 48.0F, 0 },     // across the roof: sky-lit faces at a shallower angle
+	};
+	private static int sceneX, sceneY, sceneZ, sceneView = -1;
+	private static long sceneSince;
+	private static int sceneLight;
+	private static final java.util.ArrayList<int[]> sceneLights = new java.util.ArrayList<>();
+
+	private static void scene(Minecraft client, long now) {
+		if (sceneSince == 0L) {
+			sceneSince = now;
+		}
+		if (sceneView < 0 && (now - sceneSince) / 1.0e9 < 6.0) {
+			// Stand there first: a chunk is populated (trees, ores) when its neighbours load, which would
+			// otherwise happen some time after the room is built and plant a tree in it.
+			client.player.setPosition(5 + 17.5, 120.0, 5 + 17.5);
+			client.player.velocityX = client.player.velocityY = client.player.velocityZ = 0.0;
+			return;
+		}
+		if (sceneView < 0) {
+			client.options.hideHud = true;
+			client.options.bobView = false;
+			client.options.difficulty = 0;
+			client.options.viewDistance = 2;   // the room is all there is to see, and all that need be meshed
+			client.options.ao = !"false".equals(RetroDragon.setting("test.ao"));
+			sceneX = 5;   // a fixed place: the spawn point, and so the biome, is not the same every run
+			sceneY = 80;   // under the clouds, which drift
+			sceneZ = 5;
+			buildScene(client);
+			sceneView = 0;
+			sceneSince = now;
+		}
+		if (sceneView >= VIEWS.length) {
+			return;
+		}
+		// The lights go in one a frame, once the shell's own light has settled: all at once, in with the
+		// shell, the game drops most of the light updates and the room stays dark.
+		if (sceneLight < sceneLights.size() && (now - sceneSince) / 1.0e9 > 4.0) {
+			int[] at = sceneLights.get(sceneLight++);
+			client.world.setBlock(at[0], at[1], at[2], Block.GLOWSTONE.id);
+			if (sceneLight == sceneLights.size()) {
+				sceneSince = now;
+			}
+		}
+		float[] view = VIEWS[sceneView];
+		client.world.setTime(view[5] > 0.5F ? 18000L : 6000L);
+		client.world.getProperties().setRaining(false);
+		for (Object entity : client.world.entities) {   // a sheep on the lit grass is not the same sheep twice
+			if (entity != client.player) {
+				((net.minecraft.entity.Entity) entity).markDead();
+			}
+		}
+		client.player.setPosition(sceneX + view[0], sceneY + view[1], sceneZ + view[2]);
+		client.player.velocityX = client.player.velocityY = client.player.velocityZ = 0.0;
+		client.player.yaw = client.player.prevYaw = view[3];
+		client.player.pitch = client.player.prevPitch = view[4];
+		// Light settles a tick at a time and the mesher follows it; the first view waits for all of that.
+		double waited = (now - sceneSince) / 1.0e9;
+		if (sceneLight == sceneLights.size() && waited > (sceneView == 0 ? 8.0 : 3.0) && com.periut.retrodragon.terrain.Mesher.idle() && ++framesInStep > 10) {
+			framesInStep = 0;
+			capture(client, "scene" + sceneView);
+			RetroDragon.LOGGER.info("self-test: {}; {}", com.periut.retrodragon.terrain.Mesher.stats(),
+				com.periut.retrodragon.terrain.Terrain.stats());
+			sceneSince = now;
+			if (++sceneView == VIEWS.length) {
+				client.scheduleStop();
+			}
+		}
+	}
+
+	/** A 35 x 12 x 35 room, its shell two blocks thick so no face of an inner wall block sees the sky. */
+	private static void buildScene(Minecraft client) {
+		int[] ores = { Block.COAL_ORE.id, Block.IRON_ORE.id, Block.GOLD_ORE.id, Block.DIAMOND_ORE.id, Block.LAPIS_ORE.id };
+		int[] stripes = { Block.PLANKS.id, Block.COBBLESTONE.id, Block.BRICKS.id, Block.SANDSTONE.id, Block.OBSIDIAN.id, Block.WOOL.id };
+		int random = 12345;
+		for (int x = -2; x <= 36; x++) {
+			for (int z = -2; z <= 36; z++) {
+				for (int y = -2; y <= 13; y++) {
+					boolean inside = x >= 0 && x <= 34 && z >= 0 && z <= 34 && y >= 0 && y <= 11;
+					boolean inner = x >= -1 && x <= 35 && z >= -1 && z <= 35 && y >= -1 && y <= 12;
+					int id = 0;
+					random = random * 1103515245 + 12345;
+					int roll = random >>> 16 & 0xFF;
+					if (!inner) {
+						// The outside: stone, but for the roof, which is patches and a scatter of other blocks.
+						id = y != 13 ? Block.STONE.id : roll < 12 ? ores[roll % 5] : (x + 2) / 6 % 2 == (z + 2) / 9 % 2 ? Block.STONE.id
+							: x < 17 ? Block.SANDSTONE.id : Block.PLANKS.id;
+					} else if (!inside) {
+						if (y == 12) {   // ceiling: stone with lights
+							id = x % 6 == 3 && z % 6 == 3 ? Block.GLOWSTONE.id : Block.STONE.id;
+						} else if (y == -1) {   // floor: grass with sand paths and a few lights
+							id = x % 8 == 4 && z % 8 == 4 ? Block.GLOWSTONE.id : x == 17 || z == 9 ? Block.SAND.id : Block.GRASS_BLOCK.id;
+						} else if (z == -1) {   // the plain stone wall
+							id = Block.STONE.id;
+						} else if (z == 35) {   // ores set into stone
+							id = roll < 20 ? ores[roll % 5] : Block.STONE.id;
+						} else if (x == -1) {   // stripes
+							id = stripes[(y + 1) / 2 % stripes.length];
+						} else {   // upright stripes with ores
+							id = roll < 10 ? ores[roll % 5] : stripes[(z + 1) / 3 % stripes.length];
+						}
+					}
+					if (id == Block.GLOWSTONE.id) {
+						sceneLights.add(new int[] { sceneX + x, sceneY + y, sceneZ + z });
+						id = Block.STONE.id;
+					}
+					client.world.setBlock(sceneX + x, sceneY + y, sceneZ + z, id);
+				}
+			}
+		}
+		// What is never merged, standing where merged faces run under and behind it.
+		int[] things = { Block.SLAB.id, Block.GLASS.id, Block.LEAVES.id, Block.CHEST.id, Block.WOODEN_STAIRS.id, Block.FENCE.id,
+			Block.ICE.id, Block.TNT.id, Block.BOOKSHELF.id, Block.CRAFTING_TABLE.id, Block.SNOW.id, Block.LOG.id };
+		for (int i = 0; i < things.length; i++) {
+			client.world.setBlock(sceneX + 6 + i * 2, sceneY, sceneZ + 6 + i % 3 * 2, things[i]);
+			client.world.setBlock(sceneX + 6 + i * 2, sceneY + 13 + 1, sceneZ + 12 + i % 3 * 2, things[i]);
+		}
+		for (int y = 0; y < 5; y++) {   // a pillar and a step in the wall, for corners and smooth lighting
+			client.world.setBlock(sceneX + 10, sceneY + y, sceneZ + 24, Block.STONE.id);
+			client.world.setBlock(sceneX + 24, sceneY + y, sceneZ, Block.STONE.id);
+			client.world.setBlock(sceneX + 25, sceneY + y, sceneZ, Block.STONE.id);
 		}
 	}
 

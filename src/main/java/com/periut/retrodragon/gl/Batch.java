@@ -3,6 +3,7 @@ package com.periut.retrodragon.gl;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 
 import com.periut.retrodragon.gpu.Gpu;
 
@@ -18,6 +19,13 @@ import com.periut.retrodragon.gpu.Gpu;
 final class Batch {
 	private static final int CAPACITY = 4 << 20;
 	private static final ByteBuffer OUT = ByteBuffer.allocateDirect(CAPACITY).order(ByteOrder.nativeOrder());
+	private static final IntBuffer OUT_INTS = OUT.asIntBuffer();
+	/**
+	 * Vertices are built here, six ints each (x, y, z, u, v as float bits, then colour), and copied
+	 * into {@link #OUT} in one go when the batch is drawn. A heap array is far cheaper to fill than a
+	 * direct buffer one putFloat at a time, and text, items and models send a few vertices per call.
+	 */
+	private static final int[] STAGE = new int[CAPACITY / 4];
 	private static int bytes;
 
 	// one submit's vertices after transform
@@ -34,6 +42,7 @@ final class Batch {
 		}
 		int count = bytes / Gpu.VERTEX;
 		bytes = 0;
+		OUT_INTS.put(0, STAGE, 0, count * (Gpu.VERTEX / 4));
 		Gl.draw(OUT.limit(count * Gpu.VERTEX).position(0), count);
 		OUT.clear();
 	}
@@ -155,6 +164,27 @@ final class Batch {
 		}
 	}
 
+	/**
+	 * One glyph of {@link FastText}: two triangles, six (x, y, z, u, v) corners from {@code glyph[at]}
+	 * on, all in {@code color}, under the modelview {@code m} and texture matrix {@code t} (null for
+	 * identity). The arithmetic is {@link #submit}'s, term for term, so the same floats come out.
+	 */
+	static void glyph(float[] m, float[] t, float[] glyph, int at, int color) {
+		if (bytes + 6 * Gpu.VERTEX > CAPACITY) {
+			flush();
+		}
+		for (int i = 0; i < 6; i++, at += 5) {
+			float x = glyph[at], y = glyph[at + 1], z = glyph[at + 2], u = glyph[at + 3], v = glyph[at + 4];
+			if (t != null) {
+				float tu = t[0] * u + t[4] * v + t[12];
+				v = t[1] * u + t[5] * v + t[13];
+				u = tu;
+			}
+			vertex(m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13],
+				m[2] * x + m[6] * y + m[10] * z + m[14], u, v, color);
+		}
+	}
+
 	/** {@code provoking} is the vertex whose colour the whole triangle takes under GL_FLAT. */
 	private static void triangle(int a, int b, int c, int provoking) {
 		if (bytes + 3 * Gpu.VERTEX > CAPACITY) {
@@ -167,8 +197,14 @@ final class Batch {
 	}
 
 	private static void vertex(float x, float y, float z, float u, float v, int color) {
-		OUT.putFloat(bytes, x).putFloat(bytes + 4, y).putFloat(bytes + 8, z).putFloat(bytes + 12, u)
-			.putFloat(bytes + 16, v).putInt(bytes + 20, color);
+		int[] stage = STAGE;
+		int at = bytes >> 2;
+		stage[at] = Float.floatToRawIntBits(x);
+		stage[at + 1] = Float.floatToRawIntBits(y);
+		stage[at + 2] = Float.floatToRawIntBits(z);
+		stage[at + 3] = Float.floatToRawIntBits(u);
+		stage[at + 4] = Float.floatToRawIntBits(v);
+		stage[at + 5] = color;
 		bytes += Gpu.VERTEX;
 	}
 
