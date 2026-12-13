@@ -248,14 +248,36 @@ public final class Mesher {
 		WorldRegion region = job.region;
 		long start = System.nanoTime();
 		boolean greedy = com.periut.retrodragon.Settings.greedy();
-		pass.darkness = 0;
-		pass.sawSky = false;
-		java.util.Arrays.fill(pass.markCount, 0);
-		int[][] day = walk(job, region, tessellator, result, greedy ? pass : null);
-		int[][] night = null;
-		if (pass.sawSky) {
-			pass.darkness = 15;
-			night = walk(job, region, tessellator, null, null);
+		int[][] day, night;
+		for (int tries = 1; ; tries++) {
+			pass.darkness = 0;
+			pass.sawSky = false;
+			java.util.Arrays.fill(pass.markCount, 0);
+			day = walk(job, region, tessellator, result, greedy ? pass : null);
+			night = null;
+			if (pass.sawSky) {
+				pass.darkness = 15;
+				night = walk(job, region, tessellator, null, null);
+			}
+			// The walks read the live world. A block that changed between them (on the main thread, while
+			// this is the worker) leaves night with other vertices than day, and a mesh without its night
+			// colours stays at full daylight until something re-meshes it: dusk does not. Walk again, and
+			// failing that, have the render thread mesh it, where the world holds still.
+			int bad = night == null ? -1 : disagreement(day, night);
+			if (bad < 0) {
+				break;
+			}
+			if (tries == 2 || !onWorker()) {
+				reportDisagreement(job, bad, day[bad], night[bad], tries);
+				if (onWorker()) {
+					result.failed = true;
+					return result;
+				}
+				break;
+			}
+			if (onWorker()) {
+				Vec3d.resetCacheCount();
+			}
 		}
 		long walked = System.nanoTime();
 		if (greedy) {
@@ -274,6 +296,28 @@ public final class Mesher {
 		STAT_WALK.add(walked - start);
 		STAT_PACK.add(System.nanoTime() - walked);
 		return result;
+	}
+
+	/** The first layer whose day and night walks did not produce the same vertices, or -1. */
+	private static int disagreement(int[][] day, int[][] night) {
+		for (int layer = 0; layer < Terrain.LAYERS; layer++) {
+			int[] d = day[layer], n = night[layer];
+			if (d == null ? n != null : n == null || n.length != d.length) {
+				return layer;
+			}
+		}
+		return -1;
+	}
+
+	private static final java.util.concurrent.atomic.AtomicInteger DISAGREEMENTS = new java.util.concurrent.atomic.AtomicInteger();
+
+	private static void reportDisagreement(Job job, int layer, int[] day, int[] night, int tries) {
+		int seen = DISAGREEMENTS.incrementAndGet();
+		if (seen <= 20 || Integer.bitCount(seen) == 1) {
+			RetroDragon.LOGGER.warn("section {} {} {}: day and night walks disagree in layer {} ({} vs {} ints) after {} walk(s) on {}; "
+				+ "{} so far", job.x, job.y, job.z, layer, day == null ? 0 : day.length, night == null ? 0 : night.length, tries,
+				onWorker() ? "the worker, handing it to the render thread" : "the render thread, night dropped", seen);
+		}
 	}
 
 	private static final java.util.concurrent.atomic.LongAdder STAT_SECTIONS = new java.util.concurrent.atomic.LongAdder(),
