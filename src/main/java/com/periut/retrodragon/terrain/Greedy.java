@@ -13,11 +13,15 @@ import com.periut.retrodragon.gpu.Gpu;
  *
  * The block renderer still draws every block, so light, smooth lighting, biome tint and texture are
  * exactly what the game computed; merging only looks at the quads that came out. A quad is a
- * candidate when the block that drew it is an opaque block on the standard cube renderer, and the
- * quad itself is a whole block face: a unit square on the block grid, textured with one axis-aligned
+ * candidate when the block that drew it is on the standard cube renderer (opaque, or a cutout or
+ * translucent cube such as leaves, glass and ice) or is a liquid, and the quad itself is a whole block
+ * face: a unit square on the block grid, textured with one axis-aligned
  * rectangle of the atlas corner to corner, all four corners one colour (so no smooth-lighting gradient
  * and the same night light). Two candidates merge when they lie in the same plane facing the same way
- * and agree on rectangle, orientation and colour. Everything else passes through untouched.
+ * and agree on rectangle, orientation and colour. Everything else passes through untouched. A face
+ * need not lie on a whole block plane: the flat top of still water, a slab's or a snow layer's, keeps
+ * the height it has, and only faces at exactly that height share its plane. Colours are compared
+ * exactly, so faces of a different biome tint or light never merge. A layer is merged on its own.
  *
  * <h2>How</h2>
  *
@@ -60,7 +64,16 @@ final class Greedy {
 	 */
 	private static final int VERTEX = Gpu.TERRAIN_VERTEX + Gpu.TERRAIN_RECT;
 	private static final int QUAD = 4 * VERTEX;
-	private static final int PLANES = 6 * 17;
+	/** The 6 x 17 planes on whole blocks, then room for planes at other heights (see {@link #planeAt}). */
+	private static final int GRID_PLANES = 6 * 17, EXTRA_PLANES = 64, PLANES = GRID_PLANES + EXTRA_PLANES;
+	/** Per extra plane: its facing (axis * 2 + side) and its depth in 1/1024 block, as facing << 16 | depth. */
+	private final int[] extraKey = new int[EXTRA_PLANES];
+	private int extraCount;
+	/** Per extra plane, its 17 x 17 grid points that something drawn has a corner on; see {@link #occupiedOn}. */
+	private final boolean[] extraCorners = new boolean[EXTRA_PLANES * 17 * 17];
+	/** Every layer's Tessellator vertices, from {@link #begin}: the others' corners count for this one's. */
+	private int[][] layers;
+	private int[] currentLayer;
 
 	/** Every quad of the layer, unmerged; what is not merged is copied out of here. */
 	private ByteBuffer scratch = ByteBuffer.allocate(1024 * QUAD).order(ByteOrder.nativeOrder());
@@ -78,10 +91,20 @@ final class Greedy {
 	 * Tessellator vertices (eight ints each, every quad split into two triangles as v0 v1 v2 v0 v2 v3)
 	 * to terrain vertices, four per quad. {@code marks} is null when nothing is to be merged.
 	 */
-	ByteBuffer pack(int[] day, int[] night, int[] marks, int markCount) {
+	ByteBuffer pack(int[] day, int[] night, int[] marks, int markCount, int layer) {
 		int quads = day.length / 48;
 		if (quads == 0) {
 			return null;
+		}
+		currentLayer = day;
+		boolean candidates = false;
+		for (int i = 0; marks != null && i < markCount && !candidates; i++) {
+			candidates = (marks[i] & 1) != 0;
+		}
+		if (!candidates) {
+			marks = null;   // nothing here may merge: skip the corner bookkeeping too
+		} else {
+			startLayer(layer);
 		}
 		if (scratch.capacity() < quads * QUAD) {
 			scratch = ByteBuffer.allocate(Integer.highestOneBit(quads) * 2 * QUAD).order(ByteOrder.nativeOrder());
@@ -184,7 +207,7 @@ final class Greedy {
 		int a0 = Math.min(Math.min(corner[a], corner[3 + a]), Math.min(corner[6 + a], corner[9 + a]));
 		int b0 = Math.min(Math.min(corner[b], corner[3 + b]), Math.min(corner[6 + b], corner[9 + b]));
 		int depth = corner[axis];
-		if ((a0 & 1023) != 0 || (b0 & 1023) != 0 || (depth & 1023) != 0 || a0 < 0 || b0 < 0 || depth < 0
+		if ((a0 & 1023) != 0 || (b0 & 1023) != 0 || a0 < 0 || b0 < 0 || depth < 0
 				|| a0 >= 16 * 1024 || b0 >= 16 * 1024 || depth > 16 * 1024) {
 			return -1;
 		}
@@ -225,7 +248,10 @@ final class Greedy {
 		if (turn == 0) {
 			return -1;
 		}
-		int plane = (axis * 2 + (turn > 0 ? 1 : 0)) * 17 + (depth >> 10);
+		int plane = planeAt(axis * 2 + (turn > 0 ? 1 : 0), depth);
+		if (plane < 0) {
+			return -1;
+		}
 		int row = plane * 16 + (b0 >> 10), cell = plane * 256 + (b0 >> 10) * 16 + (a0 >> 10), bit = 1 << (a0 >> 10);
 		if ((rows[row] & bit) != 0) {
 			int other = cells[cell];
@@ -239,6 +265,32 @@ final class Greedy {
 		cells[cell] = quad + 1;
 		kind[quad] = (byte) (1 + orientation);
 		return plane;
+	}
+
+	/**
+	 * The plane of a facing (axis * 2 + side) at a depth in 1/1024 block: one of the grid's on a whole
+	 * block, else an extra one for exactly that depth, made on first use; -1 when all extra ones are taken.
+	 */
+	private int planeAt(int facing, int depth) {
+		if ((depth & 1023) == 0) {
+			return facing * 17 + (depth >> 10);
+		}
+		int key = facing << 16 | depth;
+		for (int i = 0; i < extraCount; i++) {
+			if (extraKey[i] == key) {
+				return GRID_PLANES + i;
+			}
+		}
+		if (extraCount == EXTRA_PLANES) {
+			return -1;
+		}
+		extraKey[extraCount] = key;
+		return GRID_PLANES + extraCount++;
+	}
+
+	/** Which axis a plane is across: 0 x, 1 y, 2 z. */
+	private int axisOf(int plane) {
+		return (plane < GRID_PLANES ? plane / 17 : extraKey[plane - GRID_PLANES] >>> 16) / 2;
 	}
 
 	private boolean same(int quad, int other) {
@@ -322,6 +374,9 @@ final class Greedy {
 		}
 		for (int m = 0; m < mergedCount * 6; m += 6) {
 			int plane = merged[m + 1], width = merged[m + 4], height = merged[m + 5] & 0xFF;
+			if (plane >= GRID_PLANES) {
+				continue;   // on no whole block plane: see fillExtraCorners
+			}
 			for (int c = 0; c < 4; c++) {
 				point[plane / 34] = plane % 17;
 				point[(plane / 34 + 1) % 3] = merged[m + 2] + (c & 1) * width;
@@ -329,19 +384,17 @@ final class Greedy {
 				corners[point[0] + 17 * (point[1] + 17 * point[2])] = true;
 			}
 		}
+		fillExtraCorners(quads);
 		int fans = 0;
 		for (int m = 0; m < mergedCount * 6; m += 6) {
 			int quad = merged[m], plane = merged[m + 1], a = merged[m + 2], b = merged[m + 3];
 			int width = merged[m + 4], height = merged[m + 5] & 0xFF, orientation = merged[m + 5] >> 8;
-			int axis = plane / 34;
+			int axis = axisOf(plane);
 			// The corners others have along its four edges, which it must have too.
 			int extra = 0;
 			for (int side = 0; side < 4; side++) {
 				for (int i = 1, n = side < 2 ? width : height; i < n; i++) {
-					point[axis] = plane % 17;
-					point[(axis + 1) % 3] = a + (side < 2 ? i : (side - 2) * width);
-					point[(axis + 2) % 3] = b + (side < 2 ? side * height : i);
-					extra += occupied(point[0], point[1], point[2]) ? 1 : 0;
+					extra += occupiedOn(plane, a + (side < 2 ? i : (side - 2) * width), b + (side < 2 ? side * height : i)) ? 1 : 0;
 				}
 			}
 			boolean narrow = extra == 2 * (width + height) - 4 && width * height <= width + height;
@@ -379,7 +432,7 @@ final class Greedy {
 				kind[quad] = -1;
 				count--;
 				int had = fans;
-				fans = fan(fans, quad, axis, plane % 17, a, b, width, height, orientation);
+				fans = fan(fans, quad, axis, plane, a, b, width, height, orientation);
 				QUADS_FANNED.add(fans - had);
 			}
 		}
@@ -461,12 +514,88 @@ final class Greedy {
 		return x == 0 || y == 0 || z == 0 || x == 16 || y == 16 || z == 16 || corners[x + 17 * (y + 17 * z)];
 	}
 
-	/** The corners of the other render layer's quads count too: a crack beside water shows as well as any. */
-	void begin(int[] otherLayer) {
+	/** A section's Tessellator vertices, every render layer's, before any layer is packed. */
+	void begin(int[][] layers) {
+		this.layers = layers;
+	}
+
+	/**
+	 * Before a layer is merged: the corners of the other layers' quads count too, as they are drawn
+	 * unmerged (a crack beside water shows as well as any); this layer's are added in {@link #merge}.
+	 */
+	private void startLayer(int layer) {
 		java.util.Arrays.fill(corners, false);
-		if (otherLayer != null) {
-			for (int from = 0; from + 2 < otherLayer.length; from += 8) {
-				corner(fixed(otherLayer[from]), fixed(otherLayer[from + 1]), fixed(otherLayer[from + 2]));
+		extraCount = 0;
+		for (int other = 0; layers != null && other < layers.length; other++) {
+			int[] vertices = layers[other];
+			if (other == layer || vertices == null) {
+				continue;
+			}
+			for (int from = 0; from + 2 < vertices.length; from += 8) {
+				corner(fixed(vertices[from]), fixed(vertices[from + 1]), fixed(vertices[from + 2]));
+			}
+		}
+	}
+
+	/** {@link #occupied(int, int, int)} for a point of a plane, {@code a} and {@code b} whole blocks along it. */
+	private boolean occupiedOn(int plane, int a, int b) {
+		if (a == 0 || b == 0 || a == 16 || b == 16) {
+			return true;
+		}
+		if (plane >= GRID_PLANES) {
+			return extraCorners[(plane - GRID_PLANES) * 289 + a * 17 + b];
+		}
+		int axis = plane / 34;
+		point[axis] = plane % 17;
+		point[(axis + 1) % 3] = a;
+		point[(axis + 2) % 3] = b;
+		return occupied(point[0], point[1], point[2]);
+	}
+
+	/**
+	 * The grid points of the extra planes that something drawn has a corner on: this layer's faces as
+	 * they will be drawn, merged quads' corners and the other layers' vertices, at exactly the plane's depth.
+	 */
+	private void fillExtraCorners(int quads) {
+		if (extraCount == 0) {
+			return;
+		}
+		java.util.Arrays.fill(extraCorners, 0, extraCount * 289, false);
+		for (int quad = 0; quad < quads; quad++) {
+			if (kind[quad] >= 0) {
+				for (int c = 0; c < 4; c++) {
+					int at = quad * QUAD + c * VERTEX;
+					extraCorner(scratch.getShort(at), scratch.getShort(at + 2), scratch.getShort(at + 4));
+				}
+			}
+		}
+		for (int m = 0; m < mergedCount * 6; m += 6) {
+			int plane = merged[m + 1];
+			if (plane >= GRID_PLANES) {
+				for (int c = 0; c < 4; c++) {
+					extraCorners[(plane - GRID_PLANES) * 289 + (merged[m + 2] + (c & 1) * merged[m + 4]) * 17
+						+ merged[m + 3] + (c >> 1) * (merged[m + 5] & 0xFF)] = true;
+				}
+			}
+		}
+		for (int other = 0; layers != null && other < layers.length; other++) {
+			int[] vertices = layers[other];
+			if (vertices == null || vertices == currentLayer) {
+				continue;
+			}
+			for (int from = 0; from + 2 < vertices.length; from += 8) {
+				extraCorner(fixed(vertices[from]), fixed(vertices[from + 1]), fixed(vertices[from + 2]));
+			}
+		}
+	}
+
+	/** Notes a vertex on every extra plane it lies on, at a whole block point of it. */
+	private void extraCorner(int x, int y, int z) {
+		for (int i = 0; i < extraCount; i++) {
+			int axis = (extraKey[i] >>> 16) / 2, depth = extraKey[i] & 0xFFFF;
+			int d = axis == 0 ? x : axis == 1 ? y : z, a = axis == 0 ? y : axis == 1 ? z : x, b = axis == 0 ? z : axis == 1 ? x : y;
+			if (d == depth && ((a | b) & 1023) == 0 && a >= 0 && b >= 0 && a <= 16384 && b <= 16384) {
+				extraCorners[i * 289 + (a >> 10) * 17 + (b >> 10)] = true;
 			}
 		}
 	}
@@ -489,7 +618,7 @@ final class Greedy {
 		to.putShort(at + 10, (short) (((orientation & 1) != 0 ? alongA : alongB) * (UNIT / 2)));
 	}
 
-	private int fan(int fans, int quad, int axis, int depth, int a, int b, int width, int height, int orientation) {
+	private int fan(int fans, int quad, int axis, int plane, int a, int b, int width, int height, int orientation) {
 		// Round the template's corners in its own order, so the fan faces the way the quad did.
 		int n = 0, apex = -1;
 		for (int c = 0; c < 4; c++) {
@@ -502,10 +631,7 @@ final class Greedy {
 			sideStart[c] = n;
 			ring[n++] = i << 8 | j;
 			for (i += stepI, j += stepJ; i != toI || j != toJ; i += stepI, j += stepJ) {
-				point[axis] = depth;
-				point[(axis + 1) % 3] = a + i;
-				point[(axis + 2) % 3] = b + j;
-				if (occupied(point[0], point[1], point[2])) {
+				if (occupiedOn(plane, a + i, b + j)) {
 					ring[n++] = i << 8 | j;
 				}
 			}

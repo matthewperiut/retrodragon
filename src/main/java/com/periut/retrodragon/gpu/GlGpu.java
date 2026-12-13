@@ -248,6 +248,8 @@ public final class GlGpu extends Gpu {
 		glDisable(GL_CULL_FACE);
 		glDisable(GL_SCISSOR_TEST);
 		glDisable(GL_POLYGON_OFFSET_FILL);
+		glDisable(GL_POLYGON_OFFSET_LINE);
+		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 		glColorMask(true, true, true, true);
 		glUseProgram(postProgram);
 		glUniform4f(postParams, filter, fxaa ? 1.0F : 0.0F, 1.0F / width, 1.0F / height);
@@ -311,6 +313,10 @@ public final class GlGpu extends Gpu {
 			}
 			if ((changed & POLYGON_OFFSET) != 0) {
 				toggle(GL_POLYGON_OFFSET_FILL, (state & POLYGON_OFFSET) != 0);
+				toggle(GL_POLYGON_OFFSET_LINE, (state & POLYGON_OFFSET) != 0);
+			}
+			if ((changed & WIREFRAME) != 0) {
+				glPolygonMode(GL_FRONT_AND_BACK, (state & WIREFRAME) != 0 ? GL_LINE : GL_FILL);
 			}
 			if ((changed & SCISSOR) != 0) {
 				toggle(GL_SCISSOR_TEST, (state & SCISSOR) != 0);
@@ -583,6 +589,10 @@ public final class GlGpu extends Gpu {
 		uniform sampler2D tex;
 		out vec4 color;
 		void main() {
+			if (u[10].w > 0.5) {   // the F4 terrain wireframe: one solid colour
+				color = vec4(0.25, 1.0, 0.25, 1.0);
+				return;
+			}
 			vec4 c = vColor;
 			if (u[10].y > 0.5 && u[11].w > 0.0) {
 				// Terrain. vRect is the quad's rectangle of the atlas and vUv where the pixel is in it,

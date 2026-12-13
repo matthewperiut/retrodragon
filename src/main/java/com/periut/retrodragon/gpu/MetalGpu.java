@@ -44,7 +44,7 @@ public final class MetalGpu extends Gpu {
 
 	// Selectors on the per-draw path, resolved once.
 	private static final long SET_PIPELINE = sel("setRenderPipelineState:"), SET_DEPTH = sel("setDepthStencilState:"),
-		SET_CULL = sel("setCullMode:"), SET_DEPTH_BIAS = sel("setDepthBias:slopeScale:clamp:"),
+		SET_CULL = sel("setCullMode:"), SET_FILL = sel("setTriangleFillMode:"), SET_DEPTH_BIAS = sel("setDepthBias:slopeScale:clamp:"),
 		SET_VERTEX_BYTES = sel("setVertexBytes:length:atIndex:"),
 		SET_FRAGMENT_BYTES = sel("setFragmentBytes:length:atIndex:"),
 		SET_TEXTURE = sel("setFragmentTexture:atIndex:"), SET_SAMPLER = sel("setFragmentSamplerState:atIndex:"),
@@ -79,7 +79,7 @@ public final class MetalGpu extends Gpu {
 
 	// what the open encoder has bound
 	private long boundPipeline, boundDepth, boundTexture, boundSampler, boundBuffer;
-	private int boundCull;
+	private int boundCull, boundFill;
 	private float boundBiasFactor, boundBiasUnits;
 	private boolean boundScissor;
 	private final float[] boundUniforms = new float[U_SIZE];
@@ -233,6 +233,7 @@ public final class MetalGpu extends Gpu {
 		send(encoder, "setFrontFacingWinding:", 1);   // counter-clockwise, as GL
 		boundPipeline = boundDepth = boundTexture = boundSampler = boundBuffer = 0L;
 		boundCull = -1;
+		boundFill = 0;   // MTLTriangleFillModeFill, a new encoder's default
 		boundBiasFactor = boundBiasUnits = 0.0F;
 		boundScissor = false;
 		boundUniforms[U_MISC + 3] = Float.NaN;   // never equal, so the first draw uploads
@@ -545,6 +546,10 @@ public final class MetalGpu extends Gpu {
 		if (cull != boundCull) {
 			send(encoder, SET_CULL, boundCull = cull);
 		}
+		int fill = (state & WIREFRAME) != 0 ? 1 : 0;   // MTLTriangleFillModeLines
+		if (fill != boundFill) {
+			send(encoder, SET_FILL, boundFill = fill);
+		}
 		boolean offset = (state & POLYGON_OFFSET) != 0;
 		float factor = offset ? uniforms[U_OFFSET] : 0.0F, units = offset ? uniforms[U_OFFSET + 1] : 0.0F;
 		if (factor != boundBiasFactor || units != boundBiasUnits) {
@@ -800,6 +805,9 @@ public final class MetalGpu extends Gpu {
 
 		fragment float4 fragmentMain(Varyings in [[stage_in]], constant Uniforms& u [[buffer(1)]],
 				texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
+			if (u.misc.w > 0.5) {   // the F4 terrain wireframe: one solid colour
+				return float4(0.25, 1.0, 0.25, 1.0);
+			}
 			float4 c = in.color;
 			float2 uvdx = dfdx(in.uv), uvdy = dfdy(in.uv);
 			if (u.misc.y > 0.5 && u.offset.w > 0.0) {

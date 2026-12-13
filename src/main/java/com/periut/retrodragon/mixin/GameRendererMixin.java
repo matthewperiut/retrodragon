@@ -21,6 +21,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class GameRendererMixin {
 	@Shadow private Minecraft client;
 
+	private static boolean retrodragon$f4Held;
+
+	/** F4 toggles the terrain wireframe (Settings.wireframe), on the press, only in game with no screen open. */
+	@Inject(method = "onFrameUpdate(F)V", at = @At("HEAD"))
+	private void retrodragon$wireframeKey(float tickDelta, CallbackInfo ci) {
+		boolean held = org.lwjgl.input.Keyboard.isKeyDown(org.lwjgl.input.Keyboard.KEY_F4);
+		if (held && !retrodragon$f4Held && client.world != null && client.currentScreen == null) {
+			com.periut.retrodragon.Settings.wireframe = !com.periut.retrodragon.Settings.wireframe;
+		}
+		retrodragon$f4Held = held;
+	}
+
 	@Inject(method = "onFrameUpdate(F)V", at = @At("HEAD"))
 	private void retrodragon$vsync(float tickDelta, CallbackInfo ci) {
 		Window.defaultVsync(client.options.fpsLimit != 0);

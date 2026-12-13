@@ -47,7 +47,7 @@ public final class Mesher {
 	public static final class Result {
 		public final Job job;
 		/** Per render layer: {@link Gpu#TERRAIN_QUAD} bytes a quad, all the vertices and then all the rectangles. Null when empty. */
-		public final ByteBuffer[] layers = new ByteBuffer[2];
+		public final ByteBuffer[] layers = new ByteBuffer[Terrain.LAYERS];
 		public int[] blockEntities = new int[0];
 		public boolean failed;
 
@@ -62,11 +62,11 @@ public final class Mesher {
 		/** Set when a StationAPI baked model wrote a quad: the block being walked is not the standard cube. */
 		boolean baked;
 		/**
-		 * The opaque layer's blocks in the order they were walked: where each one's vertices end in the
+		 * Per render layer, its blocks in the order they were walked: where each one's vertices end in the
 		 * Tessellator's array, with the low bit set when the block is a candidate for {@link Greedy}.
 		 */
-		int[] marks = new int[1024];
-		int markCount;
+		final int[][] marks = new int[Terrain.LAYERS][1024];
+		final int[] markCount = new int[Terrain.LAYERS];
 		final Greedy greedy = new Greedy();
 	}
 
@@ -250,7 +250,7 @@ public final class Mesher {
 		boolean greedy = com.periut.retrodragon.Settings.greedy();
 		pass.darkness = 0;
 		pass.sawSky = false;
-		pass.markCount = 0;
+		java.util.Arrays.fill(pass.markCount, 0);
 		int[][] day = walk(job, region, tessellator, result, greedy ? pass : null);
 		int[][] night = null;
 		if (pass.sawSky) {
@@ -258,14 +258,14 @@ public final class Mesher {
 			night = walk(job, region, tessellator, null, null);
 		}
 		long walked = System.nanoTime();
-		if (greedy && day[0] != null) {
-			pass.greedy.begin(day[1]);
+		if (greedy) {
+			pass.greedy.begin(day);
 		}
-		for (int layer = 0; layer < 2; layer++) {
+		for (int layer = 0; layer < Terrain.LAYERS; layer++) {
 			if (day[layer] != null) {
 				int[] dark = night != null && night[layer] != null && night[layer].length == day[layer].length
 					? night[layer] : null;
-				result.layers[layer] = pass.greedy.pack(day[layer], dark, greedy && layer == 0 ? pass.marks : null, pass.markCount);
+				result.layers[layer] = pass.greedy.pack(day[layer], dark, greedy ? pass.marks[layer] : null, pass.markCount[layer], layer);
 				STAT_QUADS_IN.add(day[layer].length / 48);
 				STAT_QUADS_OUT.add(result.layers[layer] == null ? 0 : result.layers[layer].remaining() / Gpu.TERRAIN_QUAD);
 			}
@@ -292,10 +292,10 @@ public final class Mesher {
 
 	/** One pass of beta's renderer over the section. Returns each layer's raw Tessellator vertices. */
 	private static int[][] walk(Job job, WorldRegion region, Tessellator tessellator, Result result, Pass marking) {
-		int[][] layers = new int[2][];
+		int[][] layers = new int[Terrain.LAYERS][];
 		BlockRenderManager renderer = new BlockRenderManager(region);
 		int blockEntities = 0;
-		for (int layer = 0; layer < 2; layer++) {
+		for (int layer = 0; layer < Terrain.LAYERS; layer++) {
 			boolean otherLayer = false, started = false;
 			for (int y = job.y; y < job.y + 16; y++) {
 				for (int z = job.z; z < job.z + 16; z++) {
@@ -316,8 +316,14 @@ public final class Mesher {
 							result.blockEntities[blockEntities++] = y;
 							result.blockEntities[blockEntities++] = z;
 						}
-						if (block.getRenderLayer() != layer) {
-							otherLayer = true;
+						// Beta's second layer, split: liquids stay in it, ice and the like go to a third.
+						// See Terrain.OVER.
+						int wants = block.getRenderLayer();
+						if (wants == 1 && !(block instanceof net.minecraft.block.LiquidBlock)) {
+							wants = Terrain.OVER;
+						}
+						if (wants != layer) {
+							otherLayer |= wants > layer;
 							continue;
 						}
 						if (!started) {
@@ -325,18 +331,22 @@ public final class Mesher {
 							tessellator.startQuads();
 							tessellator.setOffset(-job.x, -job.y, -job.z);
 						}
-						if (marking != null && layer == 0) {
+						if (marking != null) {
 							marking.baked = false;
 							synchronized (LOCK) {
 								renderer.render(block, x, y, z);
 							}
-							// The standard cube renderer drawing an opaque block: what may be merged. Greedy
-							// still checks every quad it is given, so this only has to rule renderers out.
-							boolean candidate = !marking.baked && block.getRenderType() == 0 && block.isOpaque();
-							if (marking.markCount == marking.marks.length) {
-								marking.marks = java.util.Arrays.copyOf(marking.marks, marking.markCount * 2);
+							// What may be merged: the standard cube renderer (opaque or not: stone, glass, leaves,
+							// ice), and liquids in their own layer. Greedy still checks every quad it is given
+							// (whole face, one colour, one rectangle; flat for liquids), so this only has to rule
+							// renderers out.
+							boolean candidate = !marking.baked && (layer == 1
+								? block instanceof net.minecraft.block.LiquidBlock : block.getRenderType() == 0);
+							int[] marks = marking.marks[layer];
+							if (marking.markCount[layer] == marks.length) {
+								marking.marks[layer] = marks = java.util.Arrays.copyOf(marks, marks.length * 2);
 							}
-							marking.marks[marking.markCount++] = ((MeshSource) tessellator).retrodragon$position() << 1 | (candidate ? 1 : 0);
+							marks[marking.markCount[layer]++] = ((MeshSource) tessellator).retrodragon$position() << 1 | (candidate ? 1 : 0);
 							continue;
 						}
 						synchronized (LOCK) {

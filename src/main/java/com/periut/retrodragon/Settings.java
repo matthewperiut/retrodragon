@@ -193,6 +193,9 @@ public final class Settings {
 	}
 
 	/** Whether the faces of a flat wall are merged into single quads; see {@code terrain.Greedy}. */
+	/** F4: terrain polygons drawn over the world as lines, to see what greedy meshing merged. Not saved. */
+	public static volatile boolean wireframe;
+
 	public static boolean greedy() {
 		load();
 		return greedy;

@@ -137,6 +137,16 @@ public final class Gl {
 		return texLevels[bound] > 1 && com.periut.retrodragon.Settings.mipmaps() ? texSampler[bound] | Gpu.MIPMAP : texSampler[bound];
 	}
 
+	/** False while the game has colour writes masked off, as in the depth-only pass for water. */
+	public static boolean writesColor() {
+		return (caps & MASK) != 0;
+	}
+
+	/** The colour write mask as {@link #glColorMask} bits: 1 red, 2 green, 4 blue, 8 alpha. */
+	public static int colorMask() {
+		return (int) ((caps & MASK) >>> Gpu.MASK_SHIFT);
+	}
+
 	/** Terrain, under whatever state, texture and fog the game has set up for the layer. */
 	public static void drawTerrain(long buffer, long rects, int[] quads, int[] bases, int draws, FloatBuffer offsets, float daylight) {
 		Batch.flush();
@@ -159,6 +169,33 @@ public final class Gl {
 		U[Gpu.U_OFFSET + 3] = texWidth[bound] > 0 ? (float) tileSize(bound) / texWidth[bound] : 1.0F / 16.0F;
 		Gpu.I.drawTerrain(buffer, rects, quads, bases, draws, offsets, state(), texture(), sampler(), U);
 		U[Gpu.U_OFFSET + 2] = U[Gpu.U_OFFSET + 3] = 0.0F;
+		System.arraycopy(IDENTITY, 0, U, Gpu.U_VIEW, 16);
+	}
+
+	/**
+	 * The same terrain again as solid green lines (F4, see Settings.wireframe): every triangle, so merged
+	 * quads show as big pairs and fans. Depth tested (less or equal) and pulled a little toward the eye so
+	 * the lines sit on their faces without fighting them; no depth or blending, nothing else changed.
+	 */
+	public static void drawTerrainWire(long buffer, long rects, int[] quads, int[] bases, int draws, FloatBuffer offsets) {
+		if (draws == 0) {
+			return;
+		}
+		Batch.flush();
+		uniforms();
+		System.arraycopy(modelview(), 0, U, Gpu.U_VIEW, 16);
+		float alphaRef = U[Gpu.U_MISC], factor = U[Gpu.U_OFFSET], units = U[Gpu.U_OFFSET + 1];
+		U[Gpu.U_MISC] = -1.0F;
+		U[Gpu.U_MISC + 3] = 1.0F;
+		U[Gpu.U_OFFSET] = -1.0F;
+		U[Gpu.U_OFFSET + 1] = -2.0F;
+		long state = state() & ~(Gpu.BLEND | Gpu.DEPTH_WRITE | DEPTH_FUNC | Gpu.CULL_BACK | Gpu.CULL_FRONT)
+			| Gpu.DEPTH_TEST | 3L << Gpu.DEPTH_FUNC_SHIFT | Gpu.POLYGON_OFFSET | Gpu.WIREFRAME;   // 3: GL_LEQUAL - 0x200
+		Gpu.I.drawTerrain(buffer, rects, quads, bases, draws, offsets, state, texture(), sampler(), U);
+		U[Gpu.U_MISC] = alphaRef;
+		U[Gpu.U_MISC + 3] = 0.0F;
+		U[Gpu.U_OFFSET] = factor;
+		U[Gpu.U_OFFSET + 1] = units;
 		System.arraycopy(IDENTITY, 0, U, Gpu.U_VIEW, 16);
 	}
 

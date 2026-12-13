@@ -24,6 +24,8 @@ public abstract class Gpu {
 	public static final int MASK_SHIFT = 16;                     // 4 bits: r g b a
 	public static final long POLYGON_OFFSET = 1L << 20;
 	public static final long SCISSOR = 1L << 21;
+	/** Triangles as lines (GL polygon mode, Metal triangle fill mode). Only the terrain wireframe sets it. */
+	public static final long WIREFRAME = 1L << 22;
 
 	// ---- sampler word ----
 	public static final int MAG_LINEAR = 1, MIN_LINEAR = 2, CLAMP = 4, MIPMAP = 8;
@@ -32,7 +34,7 @@ public abstract class Gpu {
 	public static final int U_PROJ = 0, U_VIEW = 16, U_FOG_COLOR = 32;
 	/** start, end, density, mode (0 off, 1 linear, 2 exp, 3 exp2). */
 	public static final int U_FOG = 36;
-	/** alpha-test reference (negative = off), textured (0/1), terrain daylight, unused. */
+	/** alpha-test reference (negative = off), textured (0/1), terrain daylight, wireframe colour (0/1: solid green, nothing else read). */
 	public static final int U_MISC = 40;
 	/** polygon offset factor and units (not read by any shader); RGSS on terrain (0/1), atlas tile size in uv (above 0 only while terrain is drawn). */
 	public static final int U_OFFSET = 44;

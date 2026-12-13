@@ -21,7 +21,7 @@ public final class Terrain {
 	/** A section's place in the arena. Lives on its ChunkBuilder (see ChunkBuilderMixin). */
 	public static final class Mesh {
 		int slot = -1;
-		final int[] first = new int[2], quads = new int[2];
+		final int[] first = new int[LAYERS], quads = new int[LAYERS];
 	}
 
 	/** What ChunkBuilderMixin adds to every ChunkBuilder. */
@@ -62,8 +62,20 @@ public final class Terrain {
 	private static final ArrayDeque<Integer> FREE_SLOTS = new ArrayDeque<>();
 	private static int slots, frame;
 
-	private static int[] drawQuads = new int[4096], drawFirst = new int[4096];
-	private static int lastDraws;
+	/**
+	 * Beta has two layers: solid and cutout, then translucent. It draws the translucent one twice,
+	 * depth alone and then colour, so that water does not show through its own waves. That also means
+	 * only the nearest translucent surface is ever seen: look through ice, and the water behind it is
+	 * gone. So translucent blocks that are not liquids are meshed apart, as layer {@code OVER}, and
+	 * drawn after the liquids' colour, on top of them. Their depth goes in first, before the liquids'
+	 * passes, so water is never seen through ice (as in vanilla) and only the nearest ice surface is
+	 * drawn; what changes is that water no longer hides behind ice that is in front of nothing, e.g. the
+	 * surface under a sheet of ice seen from the side, through the gap a liquid leaves below a block.
+	 */
+	public static final int LAYERS = 3, OVER = 2;
+
+	private static int[] drawQuads = new int[4096], drawFirst = new int[4096], overQuads = new int[4096], overFirst = new int[4096];
+	private static int lastDraws, lastOver;
 	private static float lastDaylight;
 	private static FloatBuffer offsets = BufferUtils.createFloatBuffer(4096 * 4);
 	/** The one direct buffer meshes pass through on their way to the GPU. */
@@ -103,12 +115,13 @@ public final class Terrain {
 	}
 
 	public static void free(Mesh mesh) {
-		upload(mesh, 0, null);
-		upload(mesh, 1, null);
+		for (int layer = 0; layer < LAYERS; layer++) {
+			upload(mesh, layer, null);
+		}
 	}
 
 	private static void releaseSlot(Mesh mesh) {
-		if (mesh.slot >= 0 && mesh.quads[0] == 0 && mesh.quads[1] == 0) {
+		if (mesh.slot >= 0 && mesh.quads[0] == 0 && mesh.quads[1] == 0 && mesh.quads[OVER] == 0) {
 			FREE_SLOTS.push(mesh.slot);
 			mesh.slot = -1;
 		}
@@ -181,30 +194,47 @@ public final class Terrain {
 		if (to - from > drawQuads.length) {
 			drawQuads = new int[to - from];
 			drawFirst = new int[to - from];
+			overQuads = new int[to - from];
+			overFirst = new int[to - from];
 		}
 		if (slots * 4 > offsets.capacity()) {
 			offsets = BufferUtils.createFloatBuffer(Integer.highestOneBit(slots) * 8);
 		}
 		offsets.clear();
-		int draws = 0;
+		int draws = 0, over = 0;
 		for (int i = from; i < to; i++) {
 			ChunkBuilder section = sections[i];
 			if (section.renderLayerEmpty[layer] || !section.inFrustum) {
 				continue;
 			}
 			Mesh mesh = ((Section) section).retrodragon$mesh();
-			if (mesh.quads[layer] == 0) {
+			if (layer == 1 && mesh.quads[OVER] > 0) {
+				overQuads[over] = mesh.quads[OVER];
+				overFirst[over++] = mesh.first[OVER];
+			} else if (mesh.quads[layer] == 0) {
 				continue;
 			}
-			drawQuads[draws] = mesh.quads[layer];
-			drawFirst[draws++] = mesh.first[layer];
+			if (mesh.quads[layer] > 0) {
+				drawQuads[draws] = mesh.quads[layer];
+				drawFirst[draws++] = mesh.first[layer];
+			}
 			offsets.put(mesh.slot * 4, (float) (section.x - cameraX)).put(mesh.slot * 4 + 1, (float) (section.y - cameraY))
 				.put(mesh.slot * 4 + 2, (float) (section.z - cameraZ));
 		}
 		lastDraws = draws;
+		lastOver = over;
 		lastDaylight = daylight;
+		// Before the liquids' first pass (depth-only with fancy graphics, the only one with fast): ice into
+		// depth alone, so water behind any ice face fails the depth test, and only the nearest ice surface
+		// passes it (LEQUAL, equal depth) when its colour is drawn after the liquids. See OVER.
+		if (over > 0) {
+			int mask = Gl.colorMask();
+			Gl.glColorMask(false, false, false, false);
+			Gl.drawTerrain(buffer, rects, overQuads, overFirst, over, offsets.limit(Math.max(slots, 1) * 4).position(0), daylight);
+			Gl.glColorMask((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+		}
 		redraw();
-		return draws;
+		return draws + over;
 	}
 
 	/** The last {@link #draw} again, under whatever GL state is current now. */
@@ -212,6 +242,16 @@ public final class Terrain {
 		if (lastDraws > 0) {
 			Gl.drawTerrain(buffer, rects, drawQuads, drawFirst, lastDraws, offsets.limit(Math.max(slots, 1) * 4).position(0),
 				lastDaylight);
+		}
+		// Colour only: its depth went in before the liquids' passes (see draw). Skipped in the depth-only pass.
+		if (lastOver > 0 && Gl.writesColor()) {
+			Gl.drawTerrain(buffer, rects, overQuads, overFirst, lastOver, offsets.limit(Math.max(slots, 1) * 4).position(0),
+				lastDaylight);
+		}
+		// F4: the layer's polygons over it as lines, once its colour is down (not in a depth-only pass).
+		if (com.periut.retrodragon.Settings.wireframe && Gl.writesColor()) {
+			Gl.drawTerrainWire(buffer, rects, drawQuads, drawFirst, lastDraws, offsets.limit(Math.max(slots, 1) * 4).position(0));
+			Gl.drawTerrainWire(buffer, rects, overQuads, overFirst, lastOver, offsets.limit(Math.max(slots, 1) * 4).position(0));
 		}
 	}
 }

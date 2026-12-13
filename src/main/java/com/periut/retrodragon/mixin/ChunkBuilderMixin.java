@@ -111,10 +111,11 @@ public abstract class ChunkBuilderMixin implements Terrain.Section {
 			return;
 		}
 		ChunkBuilder.chunkUpdates++;
-		for (int layer = 0; layer < 2; layer++) {
+		for (int layer = 0; layer < Terrain.LAYERS; layer++) {
 			Terrain.upload(retrodragon$mesh, layer, result.layers[layer]);
-			renderLayerEmpty[layer] = result.layers[layer] == null;
 		}
+		renderLayerEmpty[0] = result.layers[0] == null;
+		renderLayerEmpty[1] = result.layers[1] == null && result.layers[Terrain.OVER] == null;
 		HashSet<BlockEntity> before = new HashSet<>(blockEntities);
 		blockEntities.clear();
 		for (int i = 0; i < result.blockEntities.length; i += 3) {

@@ -20,6 +20,7 @@
     "TessellatorMixin",
     "TextRendererMixin",
     "Vec3dCacheMixin",
+    "WaterUnderIceMixin",
     "WorldCollisionLockMixin",
     "WorldRegionMixin",
     "WorldRendererMixin",
